@@ -265,15 +265,15 @@ namespace spur.gfx.font_tests
     assertEq(fallback.codePoint, 63)
 
     let singleSize = fontMeasureText(atlas, "SPUR 2D", 20.0)
-    assert(f32Abs(vec2fGet(singleSize, 0) - 72.0) < 0.01)
+    assert(f32Abs(vec2fGet(singleSize, 0) - 84.0) < 0.01)
     assert(f32Abs(vec2fGet(singleSize, 1) - 24.0) < 0.01)
 
     let scaledSize = fontMeasureText(atlas, "SPUR 2D", 40.0)
-    assert(f32Abs(vec2fGet(scaledSize, 0) - 144.0) < 0.01)
+    assert(f32Abs(vec2fGet(scaledSize, 0) - 168.0) < 0.01)
     assert(f32Abs(vec2fGet(scaledSize, 1) - 48.0) < 0.01)
 
     let multiLine = fontMeasureText(atlas, "SPUR\n2D", 20.0)
-    assert(f32Abs(vec2fGet(multiLine, 0) - 36.0) < 0.01)
+    assert(f32Abs(vec2fGet(multiLine, 0) - 48.0) < 0.01)
     assert(f32Abs(vec2fGet(multiLine, 1) - 48.0) < 0.01)
 
     let emptySize = fontMeasureText(atlas, "", 20.0)

@@ -5,12 +5,20 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   spur-web-runtime:
     name: spur-web zero-JSPI JS runtime tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -18,19 +26,153 @@ jobs:
         run: node --test packages/spur-web/*_tests.mjs
 
   spur-gfx:
-    name: Spur gfx & platform format, check, and tests
+    name: Spur gfx, platform, and spur-web check & pure-Spur native tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SPUR3_SEED_URL: https://github.com/Spur-lang/spur/releases/download/seed-v1/spur3-linux-x86_64
+      SPUR3_SEED_SHA256: a93ca55653fea1888c8ee476885a55d8be802b7457ac38ba2f1af4e63bec444b
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify Spur sources if spur toolchain is installed
+      - uses: actions/checkout@v5
+      - name: Install clang and lld
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/spur-seed
+          key: spur3-seed-${{ runner.os }}-${{ runner.arch }}-${{ env.SPUR3_SEED_SHA256 }}
+      - name: Download and verify spur3 Linux seed
         run: |
-          if ! command -v spur3 >/dev/null 2>&1; then
-            echo "spur3 not preinstalled on runner; skipping native Spur verification until release artifact download is configured."
-            exit 0
+          set -euo pipefail
+          SPUR3_SEED="$RUNNER_TEMP/spur-seed/spur3"
+          mkdir -p "$(dirname "$SPUR3_SEED")"
+          if ! echo "${SPUR3_SEED_SHA256}  ${SPUR3_SEED}" | sha256sum --check --strict - >/dev/null 2>&1; then
+            curl -fsSL --retry 3 -o "$SPUR3_SEED" "$SPUR3_SEED_URL"
+            echo "${SPUR3_SEED_SHA256}  ${SPUR3_SEED}" | sha256sum --check --strict -
           fi
-          spur3 fmt --check src/gfx/*.spur src/platform/*.spur packages/spur-web/*.spur tests/gpu_hardware/*.spur
-          spur3 check src/gfx/*.spur src/platform/*.spur packages/spur-web/spur_web_tests.spur
-          spur3 test --native --filter spur::gfx::draw2d_tests:: src/gfx/*.spur src/platform/*.spur
-          spur3 test --native --filter spur::gfx::draw3d_tests:: src/gfx/*.spur src/platform/*.spur
-          spur3 test --native --filter spur::platform::gpu2d_backend_tests src/platform/*.spur
-          spur3 test --native --filter packages::spur_web::tests:: src/platform/web_gpu_types.spur src/platform/web_gpu.spur src/platform/web_gpu_3d.spur packages/spur-web/spur_web_tests.spur
+          chmod +x "$SPUR3_SEED"
+          "$SPUR3_SEED" --version
+      - name: Shallow-clone Spur stdlib/runtime and spur-packages (spur-compress)
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/spur" "$RUNNER_TEMP/spur-packages"
+          git clone --depth 1 https://github.com/Spur-lang/spur.git "$RUNNER_TEMP/spur"
+          git clone --depth 1 https://github.com/Spur-lang/spur-packages.git "$RUNNER_TEMP/spur-packages"
+      - name: Format, check, and run pure-Spur native tests
+        run: |
+          set -euo pipefail
+          SPUR3_SEED="$RUNNER_TEMP/spur-seed/spur3"
+          GFX_DIR="$GITHUB_WORKSPACE"
+          PKG_DIR="$RUNNER_TEMP/spur-packages"
+          STD="--stdlib=$RUNNER_TEMP/spur/stdlib"
+          cd "$RUNNER_TEMP/spur"
+
+          COMPRESS_LIB=(
+            "$PKG_DIR/packages/spur-compress/src/crc32.spur"
+            "$PKG_DIR/packages/spur-compress/src/deflate_tables.spur"
+            "$PKG_DIR/packages/spur-compress/src/deflate.spur"
+            "$PKG_DIR/packages/spur-compress/src/deflate_decode.spur"
+            "$PKG_DIR/packages/spur-compress/src/gzip.spur"
+            "$PKG_DIR/packages/spur-compress/src/zlib.spur"
+            "$PKG_DIR/packages/spur-compress/src/lz4.spur"
+          )
+
+          BUNDLER_DEPS=(
+            types/span.spur
+            types/diag.spur
+            kernels/utf8.spur
+            kernels/scan.spur
+            util/text.spur
+            util/json_num.spur
+            util/json_scan.spur
+            util/json_tree.spur
+            pkg/unicode_print.spur
+            pkg/manifest_paths.spur
+            pkg/manifest_fields.spur
+            pkg/manifest_web_rules.spur
+            pkg/manifest_web.spur
+          )
+
+          PURE_GFX_SRCS=(
+            "$GFX_DIR/src/gfx/types.spur"
+            "$GFX_DIR/src/gfx/color.spur"
+            "$GFX_DIR/src/gfx/geom.spur"
+            "$GFX_DIR/src/gfx/line.spur"
+            "$GFX_DIR/src/gfx/canvas2d.spur"
+            "$GFX_DIR/src/gfx/camera3d.spur"
+            "$GFX_DIR/src/gfx/meshlet.spur"
+            "$GFX_DIR/src/gfx/meshlet_math.spur"
+            "$GFX_DIR/src/gfx/mesh3d.spur"
+            "$GFX_DIR/src/gfx/mesh3d_primitives.spur"
+            "$GFX_DIR/src/gfx/png_filter.spur"
+            "$GFX_DIR/src/gfx/png.spur"
+            "$GFX_DIR/src/gfx/glb.spur"
+            "$GFX_DIR/src/gfx/glb_decode.spur"
+            "$GFX_DIR/src/gfx/glb_encode.spur"
+            "$GFX_DIR/src/gfx/ttf_curves.spur"
+            "$GFX_DIR/src/gfx/ttf_glyf.spur"
+            "$GFX_DIR/src/gfx/ttf_parse.spur"
+            "$GFX_DIR/src/gfx/ttf_raster.spur"
+            "$GFX_DIR/src/gfx/font.spur"
+            "$GFX_DIR/src/gfx/font_atlas.spur"
+            "$GFX_DIR/src/gfx/quality.spur"
+            "$GFX_DIR/src/gfx/render_graph.spur"
+            "$GFX_DIR/src/gfx/render_graph_alias.spur"
+            "$GFX_DIR/src/gfx/render_graph_compiler.spur"
+            "$GFX_DIR/src/gfx/sw_raster.spur"
+            "$GFX_DIR/src/gfx/sw_3d_clip.spur"
+            "$GFX_DIR/src/gfx/sw_3d_shade.spur"
+            "$GFX_DIR/src/gfx/sw_3d.spur"
+            "$GFX_DIR/src/gfx/timestep.spur"
+          )
+
+          PURE_GFX_TESTS=(
+            "$GFX_DIR/src/gfx/tests.spur"
+            "$GFX_DIR/src/gfx/tests_font.spur"
+            "$GFX_DIR/src/gfx/font_tests.spur"
+            "$GFX_DIR/src/gfx/glb_tests.spur"
+            "$GFX_DIR/src/gfx/png_tests.spur"
+            "$GFX_DIR/src/gfx/quality_tests.spur"
+            "$GFX_DIR/src/gfx/sw_3d_tests.spur"
+            "$GFX_DIR/src/gfx/timestep_tests.spur"
+          )
+
+          "$SPUR3_SEED" fmt --check \
+            "$GFX_DIR/src/gfx"/*.spur \
+            "$GFX_DIR/src/platform"/*.spur \
+            "$GFX_DIR/packages/spur-web"/*.spur \
+            "$GFX_DIR/tests/gpu_hardware"/*.spur
+
+          "$SPUR3_SEED" check --no-hints "$STD" \
+            "${COMPRESS_LIB[@]}" \
+            "$GFX_DIR/src/gfx"/*.spur \
+            "$GFX_DIR/src/platform"/*.spur \
+            "$GFX_DIR/packages/spur-web/spur_web_tests.spur"
+
+          "$SPUR3_SEED" check --no-hints "$STD" \
+            "${BUNDLER_DEPS[@]}" \
+            "$GFX_DIR/packages/spur-web/bundler.spur" \
+            "$GFX_DIR/packages/spur-web/bundler_tests.spur"
+
+          "$SPUR3_SEED" test --native "$STD" --filter spur::gfx:: \
+            "${COMPRESS_LIB[@]}" \
+            "${PURE_GFX_SRCS[@]}" \
+            "${PURE_GFX_TESTS[@]}"
+
+          "$SPUR3_SEED" test --native "$STD" --filter spur::gfx::sw_tests:: \
+            "$GFX_DIR/src/gfx/types.spur" \
+            "$GFX_DIR/src/gfx/color.spur" \
+            "$GFX_DIR/src/gfx/font.spur" \
+            "$GFX_DIR/src/gfx/sw_raster.spur" \
+            "$GFX_DIR/src/gfx/sw_2d.spur" \
+            "$GFX_DIR/src/gfx/sw_tests.spur"
+
+          "$SPUR3_SEED" test --native "$STD" --filter packages::spur_web::tests:: \
+            "$GFX_DIR/src/platform/web_gpu_types.spur" \
+            "$GFX_DIR/src/platform/web_gpu.spur" \
+            "$GFX_DIR/src/platform/web_gpu_3d.spur" \
+            "$GFX_DIR/packages/spur-web/spur_web_tests.spur"
+
+          "$SPUR3_SEED" test --native "$STD" --filter packages::spur_web::bundler_tests:: \
+            "${BUNDLER_DEPS[@]}" \
+            "$GFX_DIR/packages/spur-web/bundler.spur" \
+            "$GFX_DIR/packages/spur-web/bundler_tests.spur"
