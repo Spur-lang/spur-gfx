@@ -1,0 +1,84 @@
+namespace spur.gfx.meshlet
+  -- Pure-SPUR 64-bit 3D vector and frustum sphere-test helpers backing `spur.gfx.meshlet`.
+
+  record Vector3
+    axisX: Float64
+    axisY: Float64
+    axisZ: Float64
+  end
+
+  record Vector4
+    axisX: Float64
+    axisY: Float64
+    axisZ: Float64
+    axisW: Float64
+  end
+
+  record FrustumPlane
+    normal: Vector3
+    distance: Float64
+  end
+
+  record FrustumPlanes
+    planes: List<FrustumPlane>
+  end
+
+  function vector3Zero() returns Vector3
+  do
+    return Vector3(axisX: 0.0, axisY: 0.0, axisZ: 0.0)
+  end
+
+  function vector3Add(left: Vector3, right: Vector3) returns Vector3
+  do
+    return Vector3(axisX: left.axisX + right.axisX, axisY: left.axisY + right.axisY, axisZ: left.axisZ + right.axisZ)
+  end
+
+  function vector3Subtract(left: Vector3, right: Vector3) returns Vector3
+  do
+    return Vector3(axisX: left.axisX - right.axisX, axisY: left.axisY - right.axisY, axisZ: left.axisZ - right.axisZ)
+  end
+
+  function vector3Scale(vector: Vector3, factor: Float64) returns Vector3
+  do
+    return Vector3(axisX: vector.axisX * factor, axisY: vector.axisY * factor, axisZ: vector.axisZ * factor)
+  end
+
+  function vector3Dot(left: Vector3, right: Vector3) returns Float64
+  do
+    return left.axisX * right.axisX + left.axisY * right.axisY + left.axisZ * right.axisZ
+  end
+
+  function vector3Cross(left: Vector3, right: Vector3) returns Vector3
+  do
+    return Vector3(
+      axisX: left.axisY * right.axisZ - left.axisZ * right.axisY,
+      axisY: left.axisZ * right.axisX - left.axisX * right.axisZ,
+      axisZ: left.axisX * right.axisY - left.axisY * right.axisX,
+    )
+  end
+
+  function vector3Length(vector: Vector3) returns Float64
+  do
+    return f64Sqrt(vector3Dot(vector, vector))
+  end
+
+  function vector3Normalize(vector: Vector3) returns Vector3
+  do
+    let magnitude = vector3Length(vector)
+    if magnitude <= 0.0000000001
+      return vector3Zero()
+    end
+    return vector3Scale(vector, 1.0 / magnitude)
+  end
+
+  function frustumContainsSphere(frustum: FrustumPlanes, center: Vector3, radius: Float64) returns Bool
+  do
+    for index in 0..listLength(frustum.planes)
+      let plane = listGet(frustum.planes, index)
+      if vector3Dot(plane.normal, center) + plane.distance < 0.0 - radius
+        return false
+      end
+    end
+    return true
+  end
+end

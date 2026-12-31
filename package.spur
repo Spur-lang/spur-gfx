@@ -1,0 +1,14 @@
+package spur_gfx "0.1.0"
+  namespace "spur.gfx"
+  description "2D/3D GPU engine, live Metal/Vulkan/WebGPU bindings, and zero-JSPI spur-web browser runtime"
+  license "MIT"
+  sources [
+    "src/gfx/*.spur",
+    "src/platform/*.spur",
+  ]
+  effects [alloc, fs, ffi, hw, io]
+  dependencies
+    use spur::compress "0.1.0" from "github:Spur-lang/spur-packages/packages/spur-compress"
+  end
+  unsafe allow ["spur.gfx", "spur.platform"]
+end

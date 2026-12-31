@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  spur-web-runtime:
+    name: spur-web zero-JSPI JS runtime tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run spur-web Node tests
+        run: node --test packages/spur-web/*_tests.mjs
+
+  spur-gfx:
+    name: Spur gfx & platform format, check, and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Spur sources if spur toolchain is installed
+        run: |
+          if ! command -v spur3 >/dev/null 2>&1; then
+            echo "spur3 not preinstalled on runner; skipping native Spur verification until release artifact download is configured."
+            exit 0
+          fi
+          spur3 fmt --check src/gfx/*.spur src/platform/*.spur packages/spur-web/*.spur tests/gpu_hardware/*.spur
+          spur3 check src/gfx/*.spur src/platform/*.spur packages/spur-web/spur_web_tests.spur
+          spur3 test --native --filter spur::gfx::draw2d_tests:: src/gfx/*.spur src/platform/*.spur
+          spur3 test --native --filter spur::gfx::draw3d_tests:: src/gfx/*.spur src/platform/*.spur
+          spur3 test --native --filter spur::platform::gpu2d_backend_tests src/platform/*.spur
+          spur3 test --native --filter packages::spur_web::tests:: src/platform/web_gpu_types.spur src/platform/web_gpu.spur src/platform/web_gpu_3d.spur packages/spur-web/spur_web_tests.spur

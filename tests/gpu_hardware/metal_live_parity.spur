@@ -1,0 +1,311 @@
+namespace tests.gpu_hardware.metal_live_parity
+  use util::text
+
+  use backends::devices::msl_mesh_coopmat
+
+  use spur::platform::objc
+
+  use spur::platform::metal_core
+
+  use stdlib::tensor
+
+  extern function spur_parity_shader_length(slotIndex: Int) returns Int effects [ffi]
+
+  extern function spur_parity_shader_byte(slotIndex: Int, byteIndex: Int) returns Int effects [ffi]
+
+  private function loadEmittedShader(slotIndex: Int) returns String effects [alloc, ffi]
+  do
+    let totalBytes = spur_parity_shader_length(slotIndex)
+    var rawBytes = bytesNew()
+    for position in 0..totalBytes
+      bytesPush(edit rawBytes, spur_parity_shader_byte(slotIndex, position) as UInt8)
+    end
+    return bytesToString(rawBytes)
+  end
+
+  private function sampleLeftInput(index: Int) returns Float32
+  do
+    let centered = (index - 32) as Float32
+    return centered * 0.375 + 1.25
+  end
+
+  private function sampleRightInput(index: Int) returns Float32
+  do
+    let shifted = (index * 7 % 19 - 9) as Float32
+    return shifted * 0.5 - 0.125
+  end
+
+  private function matrixLeftValue(row: Int, column: Int) returns Float32
+  do
+    let pattern = (row * 3 + column * 5) % 9 - 4
+    return pattern as Float32 * 0.5
+  end
+
+  private function matrixRightValue(row: Int, column: Int) returns Float32
+  do
+    let pattern = (row * 5 + column * 3 + 1) % 7 - 3
+    return pattern as Float32 * 0.25
+  end
+
+  private function buildCpuGemmReference(dimension: Int) returns List<Float64> effects [alloc]
+  do
+    var shape: List<Int> = listNew()
+    listPush(edit shape, dimension)
+    listPush(edit shape, dimension)
+    var leftValues: List<Float64> = listNew()
+    var rightValues: List<Float64> = listNew()
+    for row in 0..dimension
+      for column in 0..dimension
+        listPush(edit leftValues, matrixLeftValue(row, column) as Float64)
+        listPush(edit rightValues, matrixRightValue(row, column) as Float64)
+      end
+    end
+    let leftTensor = match tensorFromList(shape, leftValues)
+      case Ok(built)
+        built
+      case Err(_)
+        assert(false)
+        Tensor(shape: listNew(), strides: listNew(), offset: 0, data: listNew())
+    end
+    let rightTensor = match tensorFromList(shape, rightValues)
+      case Ok(built)
+        built
+      case Err(_)
+        assert(false)
+        Tensor(shape: listNew(), strides: listNew(), offset: 0, data: listNew())
+    end
+    return match matmul(leftTensor, rightTensor)
+      case Ok(product)
+        product.data
+      case Err(_)
+        assert(false)
+        listNew()
+    end
+  end
+
+  private function runVectorAddOnMetal(context: MetalContext) returns Bool effects [alloc, ffi, io]
+  do
+    let pipeline = match metalCompileComputePipeline(context, loadEmittedShader(0), "spur_ns_4demo9vectorAdd")
+      case Ok(created)
+        created
+      case Err(reason)
+        printText("VECTOR_ADD_PIPELINE_ERROR=" + reason)
+        return false
+    end
+    let leftBuffer = paritySharedBuffer(context, 64 * 4)
+    let rightBuffer = paritySharedBuffer(context, 64 * 4)
+    let outputBuffer = paritySharedBuffer(context, 64 * 4)
+    for index in 0..64
+      writeBufferFloat32(leftBuffer, index, sampleLeftInput(index))
+      writeBufferFloat32(rightBuffer, index, sampleRightInput(index))
+    end
+    var buffers: List<UInt64> = listNew()
+    listPush(edit buffers, leftBuffer)
+    listPush(edit buffers, rightBuffer)
+    listPush(edit buffers, outputBuffer)
+    let dispatched = dispatchComputeSync(context, ComputeDispatchRequest(pipeline, buffers, MtlSize(1, 1, 1), MtlSize(64, 1, 1)))
+    var bitLine = "METAL_VECTOR_ADD_BITS="
+    for index in 0..64
+      let bits = float32ToBits(readBufferFloat32(outputBuffer, index))
+      if index > 0
+        bitLine = bitLine + " "
+      end
+      bitLine = bitLine + integerText(index) + ":" + integerText(bits as Int)
+    end
+    printText(bitLine)
+    metalDestroyResource(outputBuffer)
+    metalDestroyResource(rightBuffer)
+    metalDestroyResource(leftBuffer)
+    metalDestroyResource(pipeline)
+    return dispatched
+  end
+
+  private function runCopySecondOnMetal(context: MetalContext) returns Bool effects [alloc, ffi, io]
+  do
+    let pipeline = match metalCompileComputePipeline(context, loadEmittedShader(1), "spur_ns_4demo10copySecond")
+      case Ok(created)
+        created
+      case Err(reason)
+        printText("COPY_SECOND_PIPELINE_ERROR=" + reason)
+        return false
+    end
+    let sourceBuffer = paritySharedBuffer(context, 8)
+    let outputBuffer = paritySharedBuffer(context, 8)
+    writeBufferFloat32(sourceBuffer, 0, 11.0)
+    writeBufferFloat32(sourceBuffer, 1, 42.0)
+    writeBufferFloat32(outputBuffer, 0, -1.0)
+    writeBufferFloat32(outputBuffer, 1, -1.0)
+    var buffers: List<UInt64> = listNew()
+    listPush(edit buffers, sourceBuffer)
+    listPush(edit buffers, outputBuffer)
+    let dispatched = dispatchComputeSync(context, ComputeDispatchRequest(pipeline, buffers, MtlSize(1, 1, 1), MtlSize(1, 1, 1)))
+    let firstValue = readBufferFloat32(outputBuffer, 0)
+    let secondValue = readBufferFloat32(outputBuffer, 1)
+    let passed = dispatched and firstValue == 42.0 and secondValue == -1.0
+    let statusText = if passed
+      "PASS"
+    else
+      "FAIL"
+    end
+    printText("METAL_COPY_SECOND=" + statusText + " out0=" + integerText(firstValue as Int) + " out1=" + integerText(secondValue as Int))
+    metalDestroyResource(outputBuffer)
+    metalDestroyResource(sourceBuffer)
+    metalDestroyResource(pipeline)
+    return passed
+  end
+
+  private function runGrid2DOnMetal(context: MetalContext) returns Bool effects [alloc, ffi, io]
+  do
+    let pipeline = match metalCompileComputePipeline(context, loadEmittedShader(2), "spur_ns_4demo11writeGrid2D")
+      case Ok(created)
+        created
+      case Err(reason)
+        printText("GRID_2D_PIPELINE_ERROR=" + reason)
+        return false
+    end
+    let sourceBuffer = paritySharedBuffer(context, 16 * 4)
+    let outputBuffer = paritySharedBuffer(context, 16 * 4)
+    for index in 0..16
+      writeBufferFloat32(sourceBuffer, index, index as Float32)
+    end
+    var buffers: List<UInt64> = listNew()
+    listPush(edit buffers, sourceBuffer)
+    listPush(edit buffers, outputBuffer)
+    let dispatched = dispatchComputeSync(context, ComputeDispatchRequest(pipeline, buffers, MtlSize(2, 2, 1), MtlSize(2, 2, 1)))
+    var matchedCount = 0
+    for index in 0..16
+      if readBufferFloat32(outputBuffer, index) == index as Float32 + 10.0
+        matchedCount = matchedCount + 1
+      end
+    end
+    printText("METAL_GRID_2D_MATCHED=" + integerText(matchedCount) + "/16")
+    metalDestroyResource(outputBuffer)
+    metalDestroyResource(sourceBuffer)
+    metalDestroyResource(pipeline)
+    return dispatched and matchedCount == 16
+  end
+
+  private function populateMatrixInputs(leftBuffer: UInt64, rightBuffer: UInt64, useHalfInputs: Bool) effects [alloc, ffi]
+  do
+    for row in 0..16
+      for column in 0..16
+        let flat = row * 16 + column
+        let leftScalar = matrixLeftValue(row, column)
+        let rightScalar = matrixRightValue(row, column)
+        if useHalfInputs
+          writeBufferFloat16(leftBuffer, flat, leftScalar)
+          writeBufferFloat16(rightBuffer, flat, rightScalar)
+        else
+          writeBufferFloat32(leftBuffer, flat, leftScalar)
+          writeBufferFloat32(rightBuffer, flat, rightScalar)
+        end
+      end
+    end
+  end
+
+  private function verifyGemmOutput(outputBuffer: UInt64, entryName: String, expected: List<Float64>) returns Bool
+    effects [alloc, ffi, io]
+  do
+    let totalElements = 256
+    var matchedCount = 0
+    for index in 0..totalElements
+      let actual = readBufferFloat32(outputBuffer, index) as Float64
+      let reference = listGet(expected, index)
+      let difference = if actual >= reference
+        actual - reference
+      else
+        reference - actual
+      end
+      if difference <= 0.00001
+        matchedCount = matchedCount + 1
+      end
+    end
+    let sampleZero = float32ToBits(readBufferFloat32(outputBuffer, 0)) as Int
+    let sampleLast = float32ToBits(readBufferFloat32(outputBuffer, totalElements - 1)) as Int
+    printText("METAL_" + entryName + "_MATCHED=" + integerText(matchedCount) + "/" + integerText(totalElements) + " c00_bits=" + integerText(sampleZero) + " c15_15_bits=" + integerText(sampleLast))
+    return matchedCount == totalElements
+  end
+
+  private function runSimdgroupGemm(context: MetalContext, useHalfInputs: Bool, expected: List<Float64>) returns Bool
+    effects [alloc, ffi, io]
+  do
+    let entryName = if useHalfInputs
+      "spur_simdgroup_gemm_f16"
+    else
+      "spur_simdgroup_gemm_f32"
+    end
+    let gemmSource = match emitMslSimdgroupGemm(MslSimdgroupGemmConfig(entryName, 8, useHalfInputs, true))
+      case Ok(source)
+        source
+      case Err(reason)
+        printText("GEMM_EMIT_ERROR=" + reason)
+        return false
+    end
+    let pipeline = match metalCompileComputePipeline(context, gemmSource, entryName)
+      case Ok(created)
+        created
+      case Err(reason)
+        printText("GEMM_PIPELINE_ERROR=" + reason)
+        return false
+    end
+    let elementBytes = if useHalfInputs
+      2
+    else
+      4
+    end
+    let dimsBuffer = paritySharedBuffer(context, 16)
+    let leftBuffer = paritySharedBuffer(context, 256 * elementBytes)
+    let rightBuffer = paritySharedBuffer(context, 256 * elementBytes)
+    let outputBuffer = paritySharedBuffer(context, 256 * 4)
+    writeBufferUInt32(dimsBuffer, 0, 16)
+    writeBufferUInt32(dimsBuffer, 1, 16)
+    writeBufferUInt32(dimsBuffer, 2, 16)
+    populateMatrixInputs(leftBuffer, rightBuffer, useHalfInputs)
+    var buffers: List<UInt64> = listNew()
+    listPush(edit buffers, dimsBuffer)
+    listPush(edit buffers, leftBuffer)
+    listPush(edit buffers, rightBuffer)
+    listPush(edit buffers, outputBuffer)
+    let dispatched = dispatchComputeSync(context, ComputeDispatchRequest(pipeline, buffers, MtlSize(2, 2, 1), MtlSize(32, 1, 1)))
+    let verified = dispatched and verifyGemmOutput(outputBuffer, entryName, expected)
+    metalDestroyResource(outputBuffer)
+    metalDestroyResource(rightBuffer)
+    metalDestroyResource(leftBuffer)
+    metalDestroyResource(dimsBuffer)
+    metalDestroyResource(pipeline)
+    return verified
+  end
+
+  function main() returns Int effects [alloc, ffi, io]
+  do
+    var context = match metalCreateContext(4096)
+      case Ok(live)
+        live
+      case Err(reason)
+        printText("METAL_DEVICE_ERROR=" + reason)
+        return 1
+    end
+    let deviceName = objcStringToSpur(objcSendHandle0(ObjcTarget(context.device, objcSelector("name"))))
+    let hasUnified = objcSendBool0(ObjcTarget(context.device, objcSelector("hasUnifiedMemory")))
+    printText("METAL_DEVICE=" + deviceName)
+    let unifiedLabel = if hasUnified
+      "true"
+    else
+      "false"
+    end
+    printText("METAL_UNIFIED_MEMORY=" + unifiedLabel)
+    let vectorPassed = runVectorAddOnMetal(context)
+    let copySecondPassed = runCopySecondOnMetal(context)
+    let grid2DPassed = runGrid2DOnMetal(context)
+    let expectedGemm = buildCpuGemmReference(16)
+    let gemmFloat32Passed = runSimdgroupGemm(context, false, expectedGemm)
+    let gemmFloat16Passed = runSimdgroupGemm(context, true, expectedGemm)
+    metalDestroyContext(edit context)
+    if vectorPassed and copySecondPassed and grid2DPassed and gemmFloat32Passed and gemmFloat16Passed
+      printText("METAL_LIVE_PARITY=PASS")
+      return 0
+    end
+    printText("METAL_LIVE_PARITY=FAIL")
+    return 2
+  end
+end

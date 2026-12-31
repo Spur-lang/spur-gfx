@@ -1,0 +1,142 @@
+namespace tests.gpu_hardware.metal_live_parity
+  use spur::platform::objc
+
+  use spur::platform::metal_core
+
+  record ComputeDispatchRequest
+    pipelineState: UInt64
+    buffers: List<UInt64>
+    groups: MtlSize
+    threads: MtlSize
+  end
+
+  function float32ToHalfBits(value: Float32) returns UInt16
+  do
+    let bits = float32ToBits(value)
+    let sign = (bits >> 16 & 32768 as UInt32) as UInt16
+    let exponent = (bits >> 23 & 255 as UInt32) as Int
+    let mantissa = bits & 8388607 as UInt32
+    if exponent == 255
+      let payload: UInt16 = if mantissa != 0 as UInt32
+        512 as UInt16
+      else
+        0 as UInt16
+      end
+      return sign | 31744 as UInt16 | payload
+    end
+    let unbiased = exponent - 127 + 15
+    if unbiased >= 31
+      return sign | 31744 as UInt16
+    end
+    if unbiased <= 0
+      return sign
+    end
+    return sign | unbiased as UInt16 << 10 | (mantissa >> 13) as UInt16
+  end
+
+  function writeBufferUInt32(bufferHandle: UInt64, index: Int, value: UInt32) effects [alloc, ffi]
+  do
+    let address = objcSendHandle0(ObjcTarget(bufferHandle, objcSelector("contents")))
+    if address == 0
+      return
+    end
+    let byteOffset = index * 4
+    var view: Memory<UInt8> = unsafe do
+      memoryFromAddress<UInt8>(address, (byteOffset + 4) as Int64)
+    end
+    let b0 = (value & 255 as UInt32) as UInt8
+    let b1 = (value >> 8 & 255 as UInt32) as UInt8
+    let b2 = (value >> 16 & 255 as UInt32) as UInt8
+    let b3 = (value >> 24 & 255 as UInt32) as UInt8
+    memoryWrite(edit view, byteOffset as Int64, take b0)
+    memoryWrite(edit view, (byteOffset + 1) as Int64, take b1)
+    memoryWrite(edit view, (byteOffset + 2) as Int64, take b2)
+    memoryWrite(edit view, (byteOffset + 3) as Int64, take b3)
+    unsafe do
+      memoryForget(take view)
+    end
+  end
+
+  function writeBufferFloat32(bufferHandle: UInt64, index: Int, value: Float32) effects [alloc, ffi]
+  do
+    writeBufferUInt32(bufferHandle, index, float32ToBits(value))
+  end
+
+  function writeBufferFloat16(bufferHandle: UInt64, index: Int, value: Float32) effects [alloc, ffi]
+  do
+    let address = objcSendHandle0(ObjcTarget(bufferHandle, objcSelector("contents")))
+    if address == 0
+      return
+    end
+    let half = float32ToHalfBits(value)
+    let byteOffset = index * 2
+    var view: Memory<UInt8> = unsafe do
+      memoryFromAddress<UInt8>(address, (byteOffset + 2) as Int64)
+    end
+    let b0 = (half & 255 as UInt16) as UInt8
+    let b1 = (half >> 8 & 255 as UInt16) as UInt8
+    memoryWrite(edit view, byteOffset as Int64, take b0)
+    memoryWrite(edit view, (byteOffset + 1) as Int64, take b1)
+    unsafe do
+      memoryForget(take view)
+    end
+  end
+
+  function readBufferFloat32(bufferHandle: UInt64, index: Int) returns Float32 effects [alloc, ffi]
+  do
+    let address = objcSendHandle0(ObjcTarget(bufferHandle, objcSelector("contents")))
+    if address == 0
+      return 0.0
+    end
+    let byteOffset = index * 4
+    let view: Memory<UInt8> = unsafe do
+      memoryFromAddress<UInt8>(address, (byteOffset + 4) as Int64)
+    end
+    let b0 = memoryRead(view, byteOffset as Int64) as UInt32
+    let b1 = memoryRead(view, (byteOffset + 1) as Int64) as UInt32
+    let b2 = memoryRead(view, (byteOffset + 2) as Int64) as UInt32
+    let b3 = memoryRead(view, (byteOffset + 3) as Int64) as UInt32
+    unsafe do
+      memoryForget(take view)
+    end
+    return float32FromBits(b0 | b1 << 8 | b2 << 16 | b3 << 24)
+  end
+
+  function paritySharedBuffer(context: MetalContext, byteLength: Int) returns UInt64 effects [alloc, ffi]
+  do
+    return match metalCreateZeroSharedBuffer(context, byteLength)
+      case Ok(created)
+        created
+      case Err(_)
+        assert(false)
+        0
+    end
+  end
+
+  function dispatchComputeSync(context: MetalContext, request: ComputeDispatchRequest) returns Bool effects [alloc, ffi]
+  do
+    let pool = objcAutoreleasePush()
+    let commandBuffer = objcSendHandle0(ObjcTarget(context.commandQueue, objcSelector("commandBuffer")))
+    if commandBuffer == 0
+      objcAutoreleasePop(pool)
+      return false
+    end
+    let encoder = objcSendHandle0(ObjcTarget(commandBuffer, objcSelector("computeCommandEncoder")))
+    if encoder == 0
+      objcAutoreleasePop(pool)
+      return false
+    end
+    objcSendVoid1(ObjcTarget(encoder, objcSelector("setComputePipelineState:")), request.pipelineState)
+    let setBufferSelector = objcSelector("setBuffer:offset:atIndex:")
+    for slot in 0..listLength(request.buffers)
+      objcSendVoid3(ObjcTarget(encoder, setBufferSelector), ObjcThreeHandles(listGet(request.buffers, slot), 0, slot as UInt64))
+    end
+    objcSendComputeDispatch(ObjcTarget(encoder, objcSelector("dispatchThreadgroups:threadsPerThreadgroup:")), request.groups, request.threads)
+    objcSendVoid0(ObjcTarget(encoder, objcSelector("endEncoding")))
+    objcSendVoid0(ObjcTarget(commandBuffer, objcSelector("commit")))
+    objcSendVoid0(ObjcTarget(commandBuffer, objcSelector("waitUntilCompleted")))
+    let status = objcSendHandle0(ObjcTarget(commandBuffer, objcSelector("status")))
+    objcAutoreleasePop(pool)
+    return status == 4
+  end
+end

@@ -1,0 +1,286 @@
+namespace spur.gfx.canvas2d
+  use spur::gfx::types
+
+  -- Pure-SPUR immediate-mode 2D command recorder bridged into `spur.gfx.draw2d`.
+
+  record ColorRgba
+    red: Float32
+    green: Float32
+    blue: Float32
+    alpha: Float32
+  end
+
+  record CanvasPoint
+    horizontal: Float32
+    vertical: Float32
+  end
+
+  record CanvasRect
+    left: Float32
+    top: Float32
+    width: Float32
+    height: Float32
+  end
+
+  record CanvasStrokeStyle
+    strokeWidth: Float32
+    color: ColorRgba
+  end
+
+  record CanvasRoundedStyle
+    radius: Float32
+    strokeWidth: Float32
+    color: ColorRgba
+  end
+
+  record CanvasCircleStyle
+    radius: Float32
+    color: ColorRgba
+  end
+
+  record CanvasLineSegment
+    startPoint: CanvasPoint
+    endPoint: CanvasPoint
+  end
+
+  record CanvasTextPlacement
+    origin: CanvasPoint
+    text: String
+  end
+
+  record CanvasTextStyle
+    fontSize: Float32
+    color: ColorRgba
+  end
+
+  choice CanvasPrimitiveKind
+    PrimitiveRect
+    PrimitiveStrokeRect
+    PrimitiveRoundedRect
+    PrimitiveCircle
+    PrimitiveLine
+    PrimitiveGlyph
+  end
+
+  record CanvasCommand
+    kind: CanvasPrimitiveKind
+    bounds: CanvasRect
+    clipBounds: CanvasRect
+    color: ColorRgba
+    cornerRadius: Float32
+    strokeWidth: Float32
+    glyphCode: Int
+  end
+
+  record Canvas2d
+    viewportWidth: Int
+    viewportHeight: Int
+    clearColor: ColorRgba
+    commands: List<CanvasCommand>
+    clipStack: List<CanvasRect>
+  end
+
+  function canvasColorWhite() returns ColorRgba
+  do
+    return ColorRgba(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+  end
+
+  function canvasColorBlack() returns ColorRgba
+  do
+    return ColorRgba(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+  end
+
+  function canvasBegin(viewportWidth: Int, viewportHeight: Int) returns Canvas2d effects [alloc]
+  do
+    return Canvas2d(
+      viewportWidth: viewportWidth,
+      viewportHeight: viewportHeight,
+      clearColor: canvasColorBlack(),
+      commands: listNew(),
+      clipStack: listNew(),
+    )
+  end
+
+  function canvasClear(edit canvas: Canvas2d, color: ColorRgba)
+  do
+    canvas.clearColor = color
+  end
+
+  private function largerFloat(left: Float32, right: Float32) returns Float32
+  do
+    if left > right
+      return left
+    end
+    return right
+  end
+
+  private function smallerFloat(left: Float32, right: Float32) returns Float32
+  do
+    if left < right
+      return left
+    end
+    return right
+  end
+
+  function canvasCurrentClip(canvas: Canvas2d) returns CanvasRect
+  do
+    let depth = listLength(canvas.clipStack)
+    if depth == 0
+      return CanvasRect(left: 0.0, top: 0.0, width: canvas.viewportWidth as Float32, height: canvas.viewportHeight as Float32)
+    end
+    return listGet(canvas.clipStack, depth - 1)
+  end
+
+  function canvasPushClip(edit canvas: Canvas2d, clipRect: CanvasRect) effects [alloc]
+  do
+    let parent = canvasCurrentClip(canvas)
+    let left = largerFloat(parent.left, clipRect.left)
+    let top = largerFloat(parent.top, clipRect.top)
+    let right = smallerFloat(parent.left + parent.width, clipRect.left + clipRect.width)
+    let bottom = smallerFloat(parent.top + parent.height, clipRect.top + clipRect.height)
+    let clippedWidth = largerFloat(0.0, right - left)
+    let clippedHeight = largerFloat(0.0, bottom - top)
+    listPush(edit canvas.clipStack, CanvasRect(left: left, top: top, width: clippedWidth, height: clippedHeight))
+  end
+
+  function canvasPopClip(edit canvas: Canvas2d) returns Result<Unit, GfxError> effects [alloc]
+  do
+    let depth = listLength(canvas.clipStack)
+    if depth == 0
+      return Err(GfxOutOfBounds(reason: "canvasPopClip called with an empty clip stack"))
+    end
+    var remaining: List<CanvasRect> = listNew()
+    for index in 0..depth - 1
+      listPush(edit remaining, listGet(canvas.clipStack, index))
+    end
+    canvas.clipStack = remaining
+    return Ok()
+  end
+
+  function canvasFillRect(edit canvas: Canvas2d, bounds: CanvasRect, color: ColorRgba) effects [alloc]
+  do
+    let nextItemFirst = CanvasCommand(
+      kind: PrimitiveRect,
+      bounds: bounds,
+      clipBounds: canvasCurrentClip(canvas),
+      color: color,
+      cornerRadius: 0.0,
+      strokeWidth: 0.0,
+      glyphCode: 0,
+    )
+    listPush(edit canvas.commands, nextItemFirst)
+  end
+
+  function canvasStrokeRect(edit canvas: Canvas2d, bounds: CanvasRect, style: CanvasStrokeStyle) effects [alloc]
+  do
+    let nextItemSecond = CanvasCommand(
+      kind: PrimitiveStrokeRect,
+      bounds: bounds,
+      clipBounds: canvasCurrentClip(canvas),
+      color: style.color,
+      cornerRadius: 0.0,
+      strokeWidth: style.strokeWidth,
+      glyphCode: 0,
+    )
+    listPush(edit canvas.commands, nextItemSecond)
+  end
+
+  function canvasFillRoundedRect(edit canvas: Canvas2d, bounds: CanvasRect, style: CanvasRoundedStyle) effects [alloc]
+  do
+    let nextItemThird = CanvasCommand(
+      kind: PrimitiveRoundedRect,
+      bounds: bounds,
+      clipBounds: canvasCurrentClip(canvas),
+      color: style.color,
+      cornerRadius: style.radius,
+      strokeWidth: style.strokeWidth,
+      glyphCode: 0,
+    )
+    listPush(edit canvas.commands, nextItemThird)
+  end
+
+  function canvasFillCircle(edit canvas: Canvas2d, center: CanvasPoint, style: CanvasCircleStyle) effects [alloc]
+  do
+    let diameter = style.radius * 2.0
+    let bounds = CanvasRect(
+      left: center.horizontal - style.radius,
+      top: center.vertical - style.radius,
+      width: diameter,
+      height: diameter,
+    )
+    let nextItemFourth = CanvasCommand(
+      kind: PrimitiveCircle,
+      bounds: bounds,
+      clipBounds: canvasCurrentClip(canvas),
+      color: style.color,
+      cornerRadius: style.radius,
+      strokeWidth: 0.0,
+      glyphCode: 0,
+    )
+    listPush(edit canvas.commands, nextItemFourth)
+  end
+
+  function canvasDrawLine(edit canvas: Canvas2d, segment: CanvasLineSegment, style: CanvasStrokeStyle) effects [alloc]
+  do
+    let bounds = CanvasRect(
+      left: segment.startPoint.horizontal,
+      top: segment.startPoint.vertical,
+      width: segment.endPoint.horizontal - segment.startPoint.horizontal,
+      height: segment.endPoint.vertical - segment.startPoint.vertical,
+    )
+    let nextItemFifth = CanvasCommand(
+      kind: PrimitiveLine,
+      bounds: bounds,
+      clipBounds: canvasCurrentClip(canvas),
+      color: style.color,
+      cornerRadius: 0.0,
+      strokeWidth: style.strokeWidth,
+      glyphCode: 0,
+    )
+    listPush(edit canvas.commands, nextItemFifth)
+  end
+
+  function canvasDrawText(edit canvas: Canvas2d, placement: CanvasTextPlacement, style: CanvasTextStyle) effects [alloc]
+  do
+    let clip = canvasCurrentClip(canvas)
+    let advance = style.fontSize * 0.625
+    let glyphWidth = style.fontSize * 0.55
+    let length = stringLength(placement.text)
+    for index in 0..length
+      let codePoint = stringByteAt(placement.text, index)
+      let glyphBounds = CanvasRect(
+        left: placement.origin.horizontal + index as Float32 * advance,
+        top: placement.origin.vertical,
+        width: glyphWidth,
+        height: style.fontSize,
+      )
+      listPush(edit canvas.commands, CanvasCommand(
+        kind: PrimitiveGlyph,
+        bounds: glyphBounds,
+        clipBounds: clip,
+        color: style.color,
+        cornerRadius: 0.0,
+        strokeWidth: 0.0,
+        glyphCode: codePoint,
+      ))
+    end
+  end
+
+  function canvasPrimitiveKindCode(kind: CanvasPrimitiveKind) returns UInt32
+  do
+    return match kind
+      case PrimitiveRect
+        0
+      case PrimitiveStrokeRect
+        1
+      case PrimitiveRoundedRect
+        2
+      case PrimitiveCircle
+        3
+      case PrimitiveLine
+        4
+      case PrimitiveGlyph
+        5
+    end
+  end
+end
