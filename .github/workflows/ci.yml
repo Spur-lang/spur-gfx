@@ -118,6 +118,12 @@ jobs:
             "$GFX_DIR/src/gfx/render_graph.spur"
             "$GFX_DIR/src/gfx/render_graph_alias.spur"
             "$GFX_DIR/src/gfx/render_graph_compiler.spur"
+            "$GFX_DIR/src/gfx/shader_reflection.spur"
+            "$GFX_DIR/src/gfx/typed_dispatch.spur"
+            "$GFX_DIR/src/gfx/graph_executor.spur"
+            "$GFX_DIR/src/platform/vulkan_constants.spur"
+            "$GFX_DIR/src/platform/metal_typed_dispatch.spur"
+            "$GFX_DIR/src/platform/vulkan_typed_dispatch.spur"
             "$GFX_DIR/src/gfx/sw_raster.spur"
             "$GFX_DIR/src/gfx/sw_3d_clip.spur"
             "$GFX_DIR/src/gfx/sw_3d_shade.spur"
@@ -134,6 +140,7 @@ jobs:
             "$GFX_DIR/src/gfx/quality_tests.spur"
             "$GFX_DIR/src/gfx/sw_3d_tests.spur"
             "$GFX_DIR/src/gfx/timestep_tests.spur"
+            "$GFX_DIR/src/gfx/typed_dispatch_tests.spur"
           )
 
           "$SPUR3_SEED" fmt --check \

@@ -63,40 +63,134 @@ namespace spur::gfx::shader_reflection
     MalformedField(reason: String)
   end
 
-  private function optString(document: JsonDoc, objectId: Int, fieldName: String) returns Option<String> effects [alloc]
-  do
-    return match objectGet(document, objectId, fieldName)
-      case Some(nodeId)
-        asString(document, nodeId)
-      case None
-        None
-    end
+  private record JsonScanFrame
+    isObject: Bool
+    expectingKey: Bool
+    keysBase: Int
   end
 
-  private function optInt(document: JsonDoc, objectId: Int, fieldName: String) returns Int
+  private function optionalString(document: JsonDoc, objectId: Int, fieldName: String) returns Option<String> effects [alloc]
   do
-    return match objectGet(document, objectId, fieldName)
-      case Some(nodeId)
-        unwrapOr(asInt(document, nodeId), -1 as Int64) as Int
-      case None
-        -1
+    return asString(document, unwrapOr(objectGet(document, objectId, fieldName), -1))
+  end
+
+  private function optionalInteger(document: JsonDoc, objectId: Int, fieldName: String) returns Option<Int64>
+  do
+    return asInt(document, unwrapOr(objectGet(document, objectId, fieldName), -1))
+  end
+
+  private function nonNegativeInteger(document: JsonDoc, objectId: Int, fieldName: String) returns Int
+  do
+    let value = unwrapOr(optionalInteger(document, objectId, fieldName), -1 as Int64) as Int
+    if value < 0
+      return -1
     end
+    return value
   end
 
   private function requireBool(document: JsonDoc, objectId: Int, fieldName: String) returns Result<Bool, ReflectionError>
     effects [alloc]
   do
-    return match objectGet(document, objectId, fieldName)
-      case Some(nodeId)
-        match asBool(document, nodeId)
-          case Some(flag)
-            Ok(flag)
-          case None
-            Err(MalformedShader(reason: "expected boolean field: " + fieldName))
-        end
+    return match asBool(document, unwrapOr(objectGet(document, objectId, fieldName), -1))
+      case Some(flag)
+        Ok(flag)
       case None
-        Err(MalformedShader(reason: "missing boolean field: " + fieldName))
+        Err(MalformedShader(reason: "expected boolean field: " + fieldName))
     end
+  end
+
+  private function findJsonStringEnd(jsonText: String, quoteStart: Int) returns Int
+  do
+    let totalLength = stringLength(jsonText)
+    var cursor = quoteStart + 1
+    while cursor < totalLength
+      let byteValue = stringByteAt(jsonText, cursor)
+      if byteValue == 92
+        cursor = cursor + 2
+      else if byteValue == 34
+        return cursor
+      else
+        cursor = cursor + 1
+      end
+    end
+    return -1
+  end
+
+  private function decodeJsonKey(jsonText: String, quoteStart: Int, endQuote: Int) returns Result<String, ReflectionError>
+    effects [alloc]
+  do
+    for cursor in quoteStart + 1..endQuote
+      if stringByteAt(jsonText, cursor) == 92
+        return match parse(stringSlice(jsonText, quoteStart, endQuote + 1))
+          case Ok(keyDocument)
+            Ok(unwrapOr(asString(keyDocument, root(keyDocument)), ""))
+          case Err(_)
+            Err(InvalidJson(reason: "invalid escaped JSON object key"))
+        end
+      end
+    end
+    return Ok(stringSlice(jsonText, quoteStart + 1, endQuote))
+  end
+
+  private function checkDuplicateJsonKeys(jsonText: String) returns Result<Bool, ReflectionError> effects [alloc]
+  do
+    var frames: List<JsonScanFrame> = listNew()
+    var frameDepth = 0
+    var keyStack: List<String> = listNew()
+    var keyDepth = 0
+    let totalLength = stringLength(jsonText)
+    var cursor = 0
+    while cursor < totalLength
+      let byteValue = stringByteAt(jsonText, cursor)
+      if byteValue == 123 or byteValue == 91
+        let isObject = byteValue == 123
+        let frame = JsonScanFrame(isObject: isObject, expectingKey: isObject, keysBase: keyDepth)
+        if frameDepth < listLength(frames)
+          listSet(edit frames, frameDepth, frame)
+        else
+          listPush(edit frames, frame)
+        end
+        frameDepth = frameDepth + 1
+        cursor = cursor + 1
+      else if byteValue == 125 or byteValue == 93
+        if frameDepth > 0
+          frameDepth = frameDepth - 1
+          keyDepth = listGet(frames, frameDepth).keysBase
+        end
+        cursor = cursor + 1
+      else if byteValue == 44
+        if frameDepth > 0 and listGet(frames, frameDepth - 1).isObject
+          let base = listGet(frames, frameDepth - 1).keysBase
+          listSet(edit frames, frameDepth - 1, JsonScanFrame(isObject: true, expectingKey: true, keysBase: base))
+        end
+        cursor = cursor + 1
+      else if byteValue == 34
+        let endQuote = findJsonStringEnd(jsonText, cursor)
+        if endQuote < 0
+          return Err(InvalidJson(reason: "unterminated JSON string"))
+        end
+        if frameDepth > 0 and listGet(frames, frameDepth - 1).isObject and listGet(frames, frameDepth - 1).expectingKey
+          let base = listGet(frames, frameDepth - 1).keysBase
+          let decodedKey = try decodeJsonKey(jsonText, cursor, endQuote)
+          for keyIndex in base..keyDepth
+            if listGet(keyStack, keyIndex) == decodedKey
+              return Err(InvalidJson(reason: "duplicate JSON object key: " + decodedKey))
+            end
+          end
+          if keyDepth < listLength(keyStack)
+            listSet(edit keyStack, keyDepth, decodedKey)
+          else
+            listPush(edit keyStack, decodedKey)
+          end
+          keyDepth = keyDepth + 1
+          listSet(edit frames, frameDepth - 1, JsonScanFrame(isObject: true, expectingKey: false, keysBase: base))
+        end
+        cursor = endQuote + 1
+      else
+        cursor = cursor + 1
+      end
+    end
+    return Ok(true)
   end
 
   private function isBindingMetaValid(kind: String, accessMode: String) returns Bool
@@ -120,6 +214,7 @@ namespace spur::gfx::shader_reflection
   ) returns Result<WorkgroupExtent, ReflectionError>
     effects [alloc]
   do
+    let workgroupAxisLimit = 4294967295
     let arrayId = unwrapOr(objectGet(document, shaderId, "workgroup"), -1)
     if unwrapOr(arrayLen(document, arrayId), -1) != 3
       return Err(MalformedShader(reason: "shader workgroup must be a 3-element array"))
@@ -127,13 +222,8 @@ namespace spur::gfx::shader_reflection
     var axes: List<Int> = listNew()
     for axisIndex in 0..3
       let childId = unwrapOr(stdlib::json::arrayGet(document, arrayId, axisIndex), -1)
-      let axisValue = match asInt(document, childId)
-        case Some(wholeValue)
-          wholeValue as Int
-        case None
-          -1
-      end
-      if axisValue < 0 or stage == "compute" and axisValue <= 0
+      let axisValue = unwrapOr(asInt(document, childId), -1 as Int64) as Int
+      if axisValue < 0 or axisValue > workgroupAxisLimit or stage == "compute" and axisValue <= 0
         return Err(MalformedShader(reason: "invalid workgroup axis size"))
       end
       listPush(edit axes, axisValue)
@@ -157,13 +247,13 @@ namespace spur::gfx::shader_reflection
     end
     for fieldIndex in 0..fieldCount
       let fieldId = unwrapOr(stdlib::json::arrayGet(document, arrayId, fieldIndex), -1)
-      let fieldName = unwrapOr(optString(document, fieldId, "name"), "")
-      let std140Offset = optInt(document, fieldId, "std140Offset")
-      let std430Offset = optInt(document, fieldId, "std430Offset")
-      let metalOffset = optInt(document, fieldId, "metalOffset")
-      let sizeBytes = optInt(document, fieldId, "size")
-      let alignmentBytes = optInt(document, fieldId, "alignment")
-      let paddingBefore = optInt(document, fieldId, "paddingBefore")
+      let fieldName = unwrapOr(optionalString(document, fieldId, "name"), "")
+      let std140Offset = nonNegativeInteger(document, fieldId, "std140Offset")
+      let std430Offset = nonNegativeInteger(document, fieldId, "std430Offset")
+      let metalOffset = nonNegativeInteger(document, fieldId, "metalOffset")
+      let sizeBytes = nonNegativeInteger(document, fieldId, "size")
+      let alignmentBytes = nonNegativeInteger(document, fieldId, "alignment")
+      let paddingBefore = nonNegativeInteger(document, fieldId, "paddingBefore")
       if unwrapOr(objectLen(document, fieldId), -1) < 0 or stringLength(fieldName) == 0 or std140Offset < 0 or std430Offset < 0 or metalOffset < 0 or sizeBytes < 0 or alignmentBytes < 0 or paddingBefore < 0
         return Err(MalformedField(reason: "malformed reflected field entry"))
       end
@@ -175,22 +265,33 @@ namespace spur::gfx::shader_reflection
   private function parseReflectedBinding(document: JsonDoc, bindingId: Int) returns Result<ReflectedBinding, ReflectionError>
     effects [alloc]
   do
-    let bindingIndex = optInt(document, bindingId, "index")
-    let bindingName = unwrapOr(optString(document, bindingId, "name"), "")
-    let kind = unwrapOr(optString(document, bindingId, "kind"), "")
-    let accessMode = unwrapOr(optString(document, bindingId, "accessMode"), "")
-    let elementType = match optString(document, bindingId, "elementType")
+    let bindingIndexLimit = 4294967295
+    let bindingIndex = match optionalInteger(document, bindingId, "index")
+      case Some(foundIndex)
+        foundIndex as Int
+      case None
+        return Err(MalformedBinding(reason: "binding missing integer index"))
+    end
+    let bindingName = unwrapOr(optionalString(document, bindingId, "name"), "")
+    let kind = unwrapOr(optionalString(document, bindingId, "kind"), "")
+    let accessMode = unwrapOr(optionalString(document, bindingId, "accessMode"), "")
+    let elementType = match optionalString(document, bindingId, "elementType")
       case Some(text)
         text
       case None
         return Err(MalformedBinding(reason: "binding missing elementType"))
     end
-    let std140Size = optInt(document, bindingId, "std140Size")
-    let std140Align = optInt(document, bindingId, "std140Align")
-    let std430Size = optInt(document, bindingId, "std430Size")
-    let std430Align = optInt(document, bindingId, "std430Align")
-    let metalSize = optInt(document, bindingId, "metalSize")
-    if unwrapOr(objectLen(document, bindingId), -1) < 0 or bindingIndex < 0 or stringLength(bindingName) == 0 or not isBindingMetaValid(kind, accessMode) or std140Size < 0 or std140Align < 0 or std430Size < 0 or std430Align < 0 or metalSize < 0
+    let validIndex = if kind == "workgroup"
+      bindingIndex >= -1 and bindingIndex <= bindingIndexLimit
+    else
+      bindingIndex >= 0 and bindingIndex <= bindingIndexLimit
+    end
+    let std140Size = nonNegativeInteger(document, bindingId, "std140Size")
+    let std140Align = nonNegativeInteger(document, bindingId, "std140Align")
+    let std430Size = nonNegativeInteger(document, bindingId, "std430Size")
+    let std430Align = nonNegativeInteger(document, bindingId, "std430Align")
+    let metalSize = nonNegativeInteger(document, bindingId, "metalSize")
+    if unwrapOr(objectLen(document, bindingId), -1) < 0 or not validIndex or stringLength(bindingName) == 0 or not isBindingMetaValid(kind, accessMode) or std140Size < 0 or std140Align < 0 or std430Size < 0 or std430Align < 0 or metalSize < 0
       return Err(MalformedBinding(reason: "malformed binding metadata for '" + bindingName + "'"))
     end
     let fields = try parseReflectedFields(document, bindingId)
@@ -207,9 +308,9 @@ namespace spur::gfx::shader_reflection
       case None
         return Ok(ReflectedOccupancy(0, 0, 0, warnings))
     end
-    let sharedMemoryBytes = optInt(document, occupancyId, "sharedMemoryBytes")
-    let estimatedVgprs = optInt(document, occupancyId, "estimatedVgprs")
-    let warpAlignment = optInt(document, occupancyId, "warpAlignment")
+    let sharedMemoryBytes = nonNegativeInteger(document, occupancyId, "sharedMemoryBytes")
+    let estimatedVgprs = nonNegativeInteger(document, occupancyId, "estimatedVgprs")
+    let warpAlignment = nonNegativeInteger(document, occupancyId, "warpAlignment")
     if unwrapOr(objectLen(document, occupancyId), -1) < 0 or sharedMemoryBytes < 0 or estimatedVgprs < 0 or warpAlignment < 0
       return Err(MalformedShader(reason: "invalid shader occupancy object"))
     end
@@ -236,7 +337,8 @@ namespace spur::gfx::shader_reflection
   private function hasDuplicateBindingIndex(bindings: List<ReflectedBinding>, bindingIndex: Int) returns Bool
   do
     for entryIndex in 0..listLength(bindings)
-      if listGet(bindings, entryIndex).index == bindingIndex
+      let existing = listGet(bindings, entryIndex)
+      if existing.kind != "workgroup" and existing.index == bindingIndex
         return true
       end
     end
@@ -246,8 +348,8 @@ namespace spur::gfx::shader_reflection
   private function parseReflectedShader(document: JsonDoc, shaderId: Int) returns Result<ReflectedShader, ReflectionError>
     effects [alloc]
   do
-    let shaderName = unwrapOr(optString(document, shaderId, "name"), "")
-    let stage = unwrapOr(optString(document, shaderId, "stage"), "")
+    let shaderName = unwrapOr(optionalString(document, shaderId, "name"), "")
+    let stage = unwrapOr(optionalString(document, shaderId, "stage"), "")
     if unwrapOr(objectLen(document, shaderId), -1) < 0 or stringLength(shaderName) == 0 or stage != "compute" and stage != "vertex" and stage != "fragment"
       return Err(MalformedShader(reason: "invalid shader name or stage: " + stage))
     end
@@ -264,7 +366,7 @@ namespace spur::gfx::shader_reflection
     for slotIndex in 0..bindingCount
       let bindingId = unwrapOr(stdlib::json::arrayGet(document, bindingsArrayId, slotIndex), -1)
       let parsedBinding = try parseReflectedBinding(document, bindingId)
-      if hasDuplicateBindingIndex(bindings, parsedBinding.index)
+      if parsedBinding.kind != "workgroup" and hasDuplicateBindingIndex(bindings, parsedBinding.index)
         return Err(MalformedBinding(reason: "duplicate binding index in shader: " + shaderName))
       end
       listPush(edit bindings, parsedBinding)
@@ -280,11 +382,12 @@ namespace spur::gfx::shader_reflection
       case Err(_)
         return Err(InvalidJson(reason: "failed to parse shader reflection JSON"))
     end
+    let _ = try checkDuplicateJsonKeys(jsonText)
     let rootId = root(document)
     if unwrapOr(objectLen(document, rootId), -1) < 0
       return Err(InvalidJson(reason: "shader reflection root must be a JSON object"))
     end
-    let schema = unwrapOr(optString(document, rootId, "schema"), "<missing>")
+    let schema = unwrapOr(optionalString(document, rootId, "schema"), "<missing>")
     if schema != "spur-gpu-reflect/1"
       return Err(UnsupportedSchema(found: schema))
     end
@@ -296,7 +399,13 @@ namespace spur::gfx::shader_reflection
     var shaders: List<ReflectedShader> = listNew()
     for shaderIndex in 0..shaderCount
       let shaderId = unwrapOr(stdlib::json::arrayGet(document, shadersArrayId, shaderIndex), -1)
-      listPush(edit shaders, try parseReflectedShader(document, shaderId))
+      let parsedShader = try parseReflectedShader(document, shaderId)
+      for priorIndex in 0..listLength(shaders)
+        if listGet(shaders, priorIndex).name == parsedShader.name
+          return Err(MalformedShader(reason: "duplicate shader name: " + parsedShader.name))
+        end
+      end
+      listPush(edit shaders, parsedShader)
     end
     return Ok(ReflectedModule(schema: schema, shaders: shaders))
   end
@@ -317,7 +426,7 @@ namespace spur::gfx::shader_reflection
     if totalItems <= 0 or groupAxis <= 0
       return 0
     end
-    return (totalItems + groupAxis - 1) / groupAxis
+    return (totalItems - 1) / groupAxis + 1
   end
 
   function reflectionErrorMessage(error: ReflectionError) returns String effects [alloc]

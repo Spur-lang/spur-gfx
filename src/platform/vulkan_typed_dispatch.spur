@@ -29,6 +29,9 @@ namespace spur::platform::vulkan_typed_dispatch
     resourceId: Int
     resourceName: String
     gpuBufferHandle: UInt64
+    isImageBarrier: Bool
+    oldLayout: UInt32
+    newLayout: UInt32
     srcStageMask: UInt64
     srcAccessMask: UInt64
     dstStageMask: UInt64
@@ -58,12 +61,15 @@ namespace spur::platform::vulkan_typed_dispatch
     totalDispatches: Int
   end
 
-  private function vkDescriptorTypeForKind(kind: String) returns UInt32
+  private function vkDescriptorTypeForBinding(kind: String, accessMode: String) returns UInt32
   do
     if kind == "uniform"
       return vkDescriptorTypeUniformBuffer()
     end
     if kind == "texture_2d"
+      if accessMode == "edit"
+        return 3 as UInt32
+      end
       return 2 as UInt32
     end
     if kind == "sampler"
@@ -72,7 +78,25 @@ namespace spur::platform::vulkan_typed_dispatch
     return vkDescriptorTypeStorageBuffer()
   end
 
-  private function vkAccessMaskForUsage(usage: ResourceUsage) returns UInt64
+  private function vkImageLayoutForGraphLayout(layout: ResourceLayout) returns UInt32
+  do
+    return match layout
+      case LayoutUndefined
+        vkImageLayoutUndefined()
+      case LayoutGeneralStorage
+        1 as UInt32
+      case LayoutColorAttachment
+        vkImageLayoutColorAttachmentOptimal()
+      case LayoutDepthAttachment
+        vkImageLayoutDepthStencilAttachmentOptimal()
+      case LayoutShaderRead
+        vkImageLayoutShaderReadOnlyOptimal()
+      case LayoutPresentSource
+        1000001002 as UInt32
+    end
+  end
+
+  private function vkSourceAccessMask(usage: ResourceUsage) returns UInt64
   do
     return match usage
       case WriteStorage
@@ -81,6 +105,8 @@ namespace spur::platform::vulkan_typed_dispatch
         256 as UInt64
       case WriteDepth
         1024 as UInt64
+      case Present
+        0 as UInt64
       else
         vkAccess2ShaderReadBit()
     end
@@ -108,25 +134,6 @@ namespace spur::platform::vulkan_typed_dispatch
     return 18446744073709551615 as UInt64
   end
 
-  private function vulkanPlanBarrier(
-    barrier: GraphBarrier,
-    gpuHandles: List<GpuResourceBinding>
-  ) returns VkPipelineBarrier2Command
-  do
-    let resolved = resolveGpuResourceBinding(gpuHandles, barrier.resourceId)
-    return VkPipelineBarrier2Command("vkCmdPipelineBarrier2", barrier.resourceId, barrier.resourceName, resolved.gpuHandle, vkStageMaskForUsage(barrier.sourceUsage), vkAccessMaskForUsage(barrier.sourceUsage), vkStageMaskForUsage(barrier.targetUsage), vkAccessMaskForUsage(barrier.targetUsage), resolved.byteOffset, vkResolvedRange(resolved), barrier.kind)
-  end
-
-  private function vulkanPlanBinding(
-    reflected: ReflectedBinding,
-    bound: BoundResource,
-    gpuHandles: List<GpuResourceBinding>
-  ) returns VkDescriptorSetLayoutBindingPlan
-  do
-    let resolved = resolveGpuResourceBinding(gpuHandles, bound.resourceHandle)
-    return VkDescriptorSetLayoutBindingPlan(reflected.index as UInt32, vkDescriptorTypeForKind(reflected.kind), 1 as UInt32, 32 as UInt32, bound.resourceHandle, resolved.gpuHandle, resolved.byteOffset, vkResolvedRange(resolved), reflected.name)
-  end
-
   private function findBoundForSlot(bindings: List<BoundResource>, bindingIndex: Int) returns Option<BoundResource>
   do
     for entryIndex in 0..listLength(bindings)
@@ -138,15 +145,148 @@ namespace spur::platform::vulkan_typed_dispatch
     return None
   end
 
+  private function isImageUsage(usage: ResourceUsage) returns Bool
+  do
+    return match usage
+      case ReadSampled
+        true
+      case WriteColor
+        true
+      case WriteDepth
+        true
+      case Present
+        true
+      else
+        false
+    end
+  end
+
+  private function isBarrierImageResource(barrier: GraphBarrier, dispatch: TypedDispatchSpec) returns Bool
+  do
+    if isImageUsage(barrier.sourceUsage) or isImageUsage(barrier.targetUsage)
+      return true
+    end
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      if reflected.kind == "texture_2d"
+        match findBoundForSlot(dispatch.bindings, reflected.index)
+          case Some(bound)
+            if bound.resourceHandle == barrier.resourceId
+              return true
+            end
+          case None
+        end
+      end
+    end
+    return false
+  end
+
+  private function vkTargetAccessMask(barrier: GraphBarrier, dispatch: TypedDispatchSpec) returns UInt64
+  do
+    var hasUniformRead = false
+    var hasShaderRead = false
+    var hasShaderWrite = false
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      if reflected.kind != "workgroup" and reflected.kind != "sampler"
+        match findBoundForSlot(dispatch.bindings, reflected.index)
+          case Some(bound)
+            if bound.resourceHandle == barrier.resourceId
+              if reflected.kind == "uniform"
+                hasUniformRead = true
+              else if reflected.accessMode == "edit"
+                hasShaderRead = true
+                hasShaderWrite = true
+              else
+                hasShaderRead = true
+              end
+            end
+          case None
+        end
+      end
+    end
+    if hasUniformRead or hasShaderRead or hasShaderWrite
+      var mask = 0 as UInt64
+      if hasUniformRead
+        mask = mask + 8 as UInt64
+      end
+      if hasShaderRead
+        mask = mask + 32 as UInt64
+      end
+      if hasShaderWrite
+        mask = mask + 64 as UInt64
+      end
+      return mask
+    end
+    return match barrier.targetUsage
+      case WriteStorage
+        96 as UInt64
+      case WriteColor
+        256 as UInt64
+      case WriteDepth
+        1024 as UInt64
+      case Present
+        0 as UInt64
+      else
+        vkAccess2ShaderReadBit()
+    end
+  end
+
+  private function vulkanPlanBarrier(
+    barrier: GraphBarrier,
+    dispatch: TypedDispatchSpec,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkPipelineBarrier2Command, ExecutionPlanError>
+  do
+    let resolved = try resolveGpuResourceBinding(gpuHandles, barrier.resourceId)
+    let isImage = isBarrierImageResource(barrier, dispatch)
+    let oldLayout = if isImage
+      vkImageLayoutForGraphLayout(barrier.oldLayout)
+    else
+      vkImageLayoutUndefined()
+    end
+    let newLayout = if isImage
+      vkImageLayoutForGraphLayout(barrier.newLayout)
+    else
+      vkImageLayoutUndefined()
+    end
+    return Ok(VkPipelineBarrier2Command(
+      commandName: "vkCmdPipelineBarrier2",
+      resourceId: barrier.resourceId,
+      resourceName: barrier.resourceName,
+      gpuBufferHandle: resolved.gpuHandle,
+      isImageBarrier: isImage,
+      oldLayout: oldLayout,
+      newLayout: newLayout,
+      srcStageMask: vkStageMaskForUsage(barrier.sourceUsage),
+      srcAccessMask: vkSourceAccessMask(barrier.sourceUsage),
+      dstStageMask: vkStageMaskForUsage(barrier.targetUsage),
+      dstAccessMask: vkTargetAccessMask(barrier, dispatch),
+      offset: resolved.byteOffset,
+      size: vkResolvedRange(resolved),
+      barrierKind: barrier.kind,
+    ))
+  end
+
+  private function vulkanPlanBinding(
+    reflected: ReflectedBinding,
+    bound: BoundResource,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDescriptorSetLayoutBindingPlan, ExecutionPlanError>
+  do
+    let resolved = try resolveGpuBindingForKind(gpuHandles, bound.resourceHandle, reflected.kind)
+    return Ok(VkDescriptorSetLayoutBindingPlan(reflected.index as UInt32, vkDescriptorTypeForBinding(reflected.kind, reflected.accessMode), 1 as UInt32, 32 as UInt32, bound.resourceHandle, resolved.gpuHandle, resolved.byteOffset, vkResolvedRange(resolved), reflected.name))
+  end
+
   function vulkanPlanSinglePass(
     pass: PlannedComputePass,
     gpuHandles: List<GpuResourceBinding>
-  ) returns VkDispatchPassCommand
+  ) returns Result<VkDispatchPassCommand, ExecutionPlanError>
     effects [alloc]
   do
     var barriers: List<VkPipelineBarrier2Command> = listNew()
     for barrierIndex in 0..listLength(pass.precedingBarriers)
-      listPush(edit barriers, vulkanPlanBarrier(listGet(pass.precedingBarriers, barrierIndex), gpuHandles))
+      listPush(edit barriers, try vulkanPlanBarrier(listGet(pass.precedingBarriers, barrierIndex), pass.spec, gpuHandles))
     end
     var descriptorBindings: List<VkDescriptorSetLayoutBindingPlan> = listNew()
     for slotIndex in 0..listLength(pass.spec.shader.bindings)
@@ -154,25 +294,26 @@ namespace spur::platform::vulkan_typed_dispatch
       if reflected.kind != "workgroup"
         match findBoundForSlot(pass.spec.bindings, reflected.index)
           case Some(bound)
-            listPush(edit descriptorBindings, vulkanPlanBinding(reflected, bound, gpuHandles))
+            listPush(edit descriptorBindings, try vulkanPlanBinding(reflected, bound, gpuHandles))
           case None
+            return Err(MissingBoundResource(passName: pass.passName, bindingIndex: reflected.index))
         end
       end
     end
-    return VkDispatchPassCommand(pass.passId, pass.spec.shader.name, descriptorBindings, barriers, "vkCmdDispatch", pass.spec.workgroups.groupsX as UInt32, pass.spec.workgroups.groupsY as UInt32, pass.spec.workgroups.groupsZ as UInt32, pass.spec.shader.workgroup.groupsX as UInt32, pass.spec.shader.workgroup.groupsY as UInt32, pass.spec.shader.workgroup.groupsZ as UInt32)
+    return Ok(VkDispatchPassCommand(pass.passId, pass.spec.shader.name, descriptorBindings, barriers, "vkCmdDispatch", pass.spec.workgroups.groupsX as UInt32, pass.spec.workgroups.groupsY as UInt32, pass.spec.workgroups.groupsZ as UInt32, pass.spec.shader.workgroup.groupsX as UInt32, pass.spec.shader.workgroup.groupsY as UInt32, pass.spec.shader.workgroup.groupsZ as UInt32))
   end
 
   function vulkanPlanFromExecution(
     plan: ExecutionPlan,
     gpuHandles: List<GpuResourceBinding>
-  ) returns VkDispatchCommandList
+  ) returns Result<VkDispatchCommandList, ExecutionPlanError>
     effects [alloc]
   do
     var plannedPasses: List<VkDispatchPassCommand> = listNew()
     for passIndex in 0..listLength(plan.passes)
-      listPush(edit plannedPasses, vulkanPlanSinglePass(listGet(plan.passes, passIndex), gpuHandles))
+      listPush(edit plannedPasses, try vulkanPlanSinglePass(listGet(plan.passes, passIndex), gpuHandles))
     end
-    return VkDispatchCommandList(plannedPasses, plan.totalBarriers, listLength(plannedPasses))
+    return Ok(VkDispatchCommandList(plannedPasses, plan.totalBarriers, listLength(plannedPasses)))
   end
 
   function vulkanPlanTypedDispatch(
@@ -182,6 +323,6 @@ namespace spur::platform::vulkan_typed_dispatch
   ) returns Result<VkDispatchCommandList, ExecutionPlanError>
     effects [alloc]
   do
-    return Ok(vulkanPlanFromExecution(try buildExecutionPlan(compiled, registered), gpuHandles))
+    return vulkanPlanFromExecution(try buildExecutionPlan(compiled, registered), gpuHandles)
   end
 end
