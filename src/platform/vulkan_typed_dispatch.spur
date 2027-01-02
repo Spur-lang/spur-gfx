@@ -1,0 +1,396 @@
+namespace spur::platform::vulkan_typed_dispatch
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  use spur::gfx::graph_executor
+
+  use spur::platform::vulkan_constants
+
+  -- Pure-SPUR Vulkan 1.3 typed compute command list planner (VkDescriptorSetLayoutBinding,
+  -- vkCmdPipelineBarrier2, and vkCmdDispatch) from CompiledRenderGraph + TypedDispatchSpec.
+
+  record VkDescriptorSetLayoutBindingPlan
+    binding: UInt32
+    descriptorType: UInt32
+    descriptorCount: UInt32
+    stageFlags: UInt32
+    resourceHandle: Int
+    gpuBufferHandle: UInt64
+    byteOffset: UInt64
+    byteRange: UInt64
+    bindingName: String
+  end
+
+  record VkPipelineBarrier2Command
+    commandName: String
+    resourceId: Int
+    resourceName: String
+    gpuBufferHandle: UInt64
+    isImageBarrier: Bool
+    oldLayout: UInt32
+    newLayout: UInt32
+    srcStageMask: UInt64
+    srcAccessMask: UInt64
+    dstStageMask: UInt64
+    dstAccessMask: UInt64
+    offset: UInt64
+    size: UInt64
+    barrierKind: BarrierKind
+  end
+
+  record VkDispatchPassCommand
+    passId: Int
+    shaderName: String
+    descriptorBindings: List<VkDescriptorSetLayoutBindingPlan>
+    barriers: List<VkPipelineBarrier2Command>
+    dispatchCommand: String
+    groupCountX: UInt32
+    groupCountY: UInt32
+    groupCountZ: UInt32
+    localSizeX: UInt32
+    localSizeY: UInt32
+    localSizeZ: UInt32
+  end
+
+  record VkDispatchCommandList
+    passes: List<VkDispatchPassCommand>
+    totalBarriers: Int
+    totalDispatches: Int
+  end
+
+  private record PassBarrierContext
+    passes: List<PlannedComputePass>
+    passIndex: Int
+  end
+
+  private record ResourceAccessFlags
+    hasUniformRead: Bool
+    hasShaderRead: Bool
+    hasShaderWrite: Bool
+  end
+
+  private function vkDescriptorTypeForBinding(kind: String, accessMode: String) returns UInt32
+  do
+    if kind == "uniform"
+      return vkDescriptorTypeUniformBuffer()
+    end
+    if kind == "texture_2d"
+      if accessMode == "edit"
+        return 3 as UInt32
+      end
+      return 2 as UInt32
+    end
+    if kind == "sampler"
+      return 0 as UInt32
+    end
+    return vkDescriptorTypeStorageBuffer()
+  end
+
+  private function vkImageLayoutForGraphLayout(layout: ResourceLayout) returns UInt32
+  do
+    return match layout
+      case LayoutUndefined
+        vkImageLayoutUndefined()
+      case LayoutGeneralStorage
+        1 as UInt32
+      case LayoutColorAttachment
+        vkImageLayoutColorAttachmentOptimal()
+      case LayoutDepthAttachment
+        vkImageLayoutDepthStencilAttachmentOptimal()
+      case LayoutShaderRead
+        vkImageLayoutShaderReadOnlyOptimal()
+      case LayoutPresentSource
+        1000001002 as UInt32
+    end
+  end
+
+  private function vkSourceAccessMask(usage: ResourceUsage) returns UInt64
+  do
+    return match usage
+      case WriteStorage
+        64 as UInt64
+      case WriteColor
+        256 as UInt64
+      case WriteDepth
+        1024 as UInt64
+      case Present
+        0 as UInt64
+      else
+        vkAccess2ShaderReadBit()
+    end
+  end
+
+  private function vkStageMaskForUsage(usage: ResourceUsage) returns UInt64
+  do
+    return match usage
+      case WriteColor
+        1024 as UInt64
+      case WriteDepth
+        512 as UInt64
+      case Present
+        vkPipelineStage2TopOfPipeBit()
+      else
+        2048 as UInt64
+    end
+  end
+
+  private function vkResolvedRange(resolved: GpuResourceBinding) returns UInt64
+  do
+    if resolved.byteLength > 0 as UInt64
+      return resolved.byteLength
+    end
+    return 18446744073709551615 as UInt64
+  end
+
+  private function findBoundForSlot(bindings: List<BoundResource>, bindingIndex: Int) returns Option<BoundResource>
+  do
+    for entryIndex in 0..listLength(bindings)
+      let candidate = listGet(bindings, entryIndex)
+      if candidate.bindingIndex == bindingIndex
+        return Some(candidate)
+      end
+    end
+    return None
+  end
+
+  private function isImageUsage(usage: ResourceUsage) returns Bool
+  do
+    return match usage
+      case ReadSampled
+        true
+      case WriteColor
+        true
+      case WriteDepth
+        true
+      case Present
+        true
+      else
+        false
+    end
+  end
+
+  private function isBarrierImageResource(barrier: GraphBarrier, dispatch: TypedDispatchSpec) returns Bool
+  do
+    if isImageUsage(barrier.sourceUsage) or isImageUsage(barrier.targetUsage)
+      return true
+    end
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      if reflected.kind == "texture_2d"
+        match findBoundForSlot(dispatch.bindings, reflected.index)
+          case Some(bound)
+            if bound.resourceHandle == barrier.resourceId
+              return true
+            end
+          case None
+        end
+      end
+    end
+    return false
+  end
+
+  private function passWritesResource(dispatch: TypedDispatchSpec, resourceId: Int) returns Bool
+  do
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      if reflected.kind != "workgroup" and reflected.kind != "sampler" and reflected.accessMode == "edit"
+        match findBoundForSlot(dispatch.bindings, reflected.index)
+          case Some(bound)
+            if bound.resourceHandle == resourceId
+              return true
+            end
+          case None
+        end
+      end
+    end
+    return false
+  end
+
+  private function passHasBarrierForResource(pass: PlannedComputePass, resourceId: Int) returns Bool
+  do
+    for barrierIndex in 0..listLength(pass.precedingBarriers)
+      if listGet(pass.precedingBarriers, barrierIndex).resourceId == resourceId
+        return true
+      end
+    end
+    return false
+  end
+
+  private function accumulatePassResourceAccess(dispatch: TypedDispatchSpec, resourceId: Int, edit flags: ResourceAccessFlags)
+  do
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      if reflected.kind != "workgroup" and reflected.kind != "sampler"
+        match findBoundForSlot(dispatch.bindings, reflected.index)
+          case Some(bound)
+            if bound.resourceHandle == resourceId
+              if reflected.kind == "uniform"
+                flags.hasUniformRead = true
+              else if reflected.accessMode == "edit"
+                flags.hasShaderRead = true
+                flags.hasShaderWrite = true
+              else
+                flags.hasShaderRead = true
+              end
+            end
+          case None
+        end
+      end
+    end
+  end
+
+  private function vkTargetAccessMask(barrier: GraphBarrier, context: PassBarrierContext) returns UInt64
+  do
+    var flags = ResourceAccessFlags(hasUniformRead: false, hasShaderRead: false, hasShaderWrite: false)
+    let targetPass = listGet(context.passes, context.passIndex)
+    accumulatePassResourceAccess(targetPass.spec, barrier.resourceId, edit flags)
+    if not graphUsageIsWrite(barrier.targetUsage)
+      var scanIndex = context.passIndex + 1
+      var scanning = true
+      while scanIndex < listLength(context.passes) and scanning
+        let candidatePass = listGet(context.passes, scanIndex)
+        if passWritesResource(candidatePass.spec, barrier.resourceId) or passHasBarrierForResource(candidatePass, barrier.resourceId)
+          scanning = false
+        else
+          accumulatePassResourceAccess(candidatePass.spec, barrier.resourceId, edit flags)
+          scanIndex = scanIndex + 1
+        end
+      end
+    end
+    if flags.hasUniformRead or flags.hasShaderRead or flags.hasShaderWrite
+      var mask = 0 as UInt64
+      if flags.hasUniformRead
+        mask = mask + 8 as UInt64
+      end
+      if flags.hasShaderRead
+        mask = mask + 32 as UInt64
+      end
+      if flags.hasShaderWrite
+        mask = mask + 64 as UInt64
+      end
+      return mask
+    end
+    return match barrier.targetUsage
+      case WriteStorage
+        96 as UInt64
+      case WriteColor
+        256 as UInt64
+      case WriteDepth
+        1024 as UInt64
+      case Present
+        0 as UInt64
+      else
+        vkAccess2ShaderReadBit()
+    end
+  end
+
+  private function vulkanPlanBarrier(
+    barrier: GraphBarrier,
+    context: PassBarrierContext,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkPipelineBarrier2Command, ExecutionPlanError>
+  do
+    let targetDispatch = listGet(context.passes, context.passIndex).spec
+    let resolved = try resolveGpuResourceBinding(gpuHandles, barrier.resourceId)
+    let isImage = isBarrierImageResource(barrier, targetDispatch)
+    let oldLayout = if isImage
+      vkImageLayoutForGraphLayout(barrier.oldLayout)
+    else
+      vkImageLayoutUndefined()
+    end
+    let newLayout = if isImage
+      vkImageLayoutForGraphLayout(barrier.newLayout)
+    else
+      vkImageLayoutUndefined()
+    end
+    return Ok(VkPipelineBarrier2Command(
+      commandName: "vkCmdPipelineBarrier2",
+      resourceId: barrier.resourceId,
+      resourceName: barrier.resourceName,
+      gpuBufferHandle: resolved.gpuHandle,
+      isImageBarrier: isImage,
+      oldLayout: oldLayout,
+      newLayout: newLayout,
+      srcStageMask: vkStageMaskForUsage(barrier.sourceUsage),
+      srcAccessMask: vkSourceAccessMask(barrier.sourceUsage),
+      dstStageMask: vkStageMaskForUsage(barrier.targetUsage),
+      dstAccessMask: vkTargetAccessMask(barrier, context),
+      offset: resolved.byteOffset,
+      size: vkResolvedRange(resolved),
+      barrierKind: barrier.kind,
+    ))
+  end
+
+  private function vulkanPlanBinding(
+    reflected: ReflectedBinding,
+    bound: BoundResource,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDescriptorSetLayoutBindingPlan, ExecutionPlanError>
+  do
+    let resolved = try resolveGpuBindingForKind(gpuHandles, bound.resourceHandle, reflected.kind)
+    return Ok(VkDescriptorSetLayoutBindingPlan(reflected.index as UInt32, vkDescriptorTypeForBinding(reflected.kind, reflected.accessMode), 1 as UInt32, 32 as UInt32, bound.resourceHandle, resolved.gpuHandle, resolved.byteOffset, vkResolvedRange(resolved), reflected.name))
+  end
+
+  private function vulkanPlanPassInExecution(
+    passes: List<PlannedComputePass>,
+    passIndex: Int,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDispatchPassCommand, ExecutionPlanError>
+    effects [alloc]
+  do
+    let pass = listGet(passes, passIndex)
+    let context = PassBarrierContext(passes: passes, passIndex: passIndex)
+    var barriers: List<VkPipelineBarrier2Command> = listNew()
+    for barrierIndex in 0..listLength(pass.precedingBarriers)
+      listPush(edit barriers, try vulkanPlanBarrier(listGet(pass.precedingBarriers, barrierIndex), context, gpuHandles))
+    end
+    var descriptorBindings: List<VkDescriptorSetLayoutBindingPlan> = listNew()
+    for slotIndex in 0..listLength(pass.spec.shader.bindings)
+      let reflected = listGet(pass.spec.shader.bindings, slotIndex)
+      if reflected.kind != "workgroup"
+        match findBoundForSlot(pass.spec.bindings, reflected.index)
+          case Some(bound)
+            listPush(edit descriptorBindings, try vulkanPlanBinding(reflected, bound, gpuHandles))
+          case None
+            return Err(MissingBoundResource(passName: pass.passName, bindingIndex: reflected.index))
+        end
+      end
+    end
+    return Ok(VkDispatchPassCommand(pass.passId, pass.spec.shader.name, descriptorBindings, barriers, "vkCmdDispatch", pass.spec.workgroups.groupsX as UInt32, pass.spec.workgroups.groupsY as UInt32, pass.spec.workgroups.groupsZ as UInt32, pass.spec.shader.workgroup.groupsX as UInt32, pass.spec.shader.workgroup.groupsY as UInt32, pass.spec.shader.workgroup.groupsZ as UInt32))
+  end
+
+  function vulkanPlanSinglePass(
+    pass: PlannedComputePass,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDispatchPassCommand, ExecutionPlanError>
+    effects [alloc]
+  do
+    return vulkanPlanPassInExecution([pass], 0, gpuHandles)
+  end
+
+  function vulkanPlanFromExecution(
+    plan: ExecutionPlan,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDispatchCommandList, ExecutionPlanError>
+    effects [alloc]
+  do
+    var plannedPasses: List<VkDispatchPassCommand> = listNew()
+    for passIndex in 0..listLength(plan.passes)
+      listPush(edit plannedPasses, try vulkanPlanPassInExecution(plan.passes, passIndex, gpuHandles))
+    end
+    return Ok(VkDispatchCommandList(plannedPasses, plan.totalBarriers, listLength(plannedPasses)))
+  end
+
+  function vulkanPlanTypedDispatch(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<VkDispatchCommandList, ExecutionPlanError>
+    effects [alloc]
+  do
+    return vulkanPlanFromExecution(try buildExecutionPlan(compiled, registered), gpuHandles)
+  end
+end

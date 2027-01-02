@@ -1,0 +1,16 @@
+namespace spur::gfx::graph_executor
+  use stdlib::fs
+
+  -- Filesystem adapter for checking shader hot-reload epochs on disk.
+
+  function checkShaderReloadEpoch(epochPath: String, lastEpoch: Int) returns ShaderReloadStatus effects [alloc, fs]
+  do
+    let loadedText = match readText(epochPath)
+      case Ok(rawText)
+        Some(rawText)
+      case Err(_)
+        None
+    end
+    return evaluateShaderReloadEpoch(loadedText, lastEpoch)
+  end
+end

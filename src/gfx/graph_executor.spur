@@ -1,0 +1,263 @@
+namespace spur::gfx::graph_executor
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  -- Backend-agnostic typed compute graph execution planner and shader hot-reload epoch watcher.
+
+  choice GpuHandleSpace
+    GpuGraphResource
+    GpuSamplerResource
+  end
+
+  record RegisteredTypedPass
+    passId: Int
+    spec: TypedDispatchSpec
+  end
+
+  record GpuResourceBinding
+    resourceHandle: Int
+    handleSpace: GpuHandleSpace
+    gpuHandle: UInt64
+    byteOffset: UInt64
+    byteLength: UInt64
+  end
+
+  record PlannedComputePass
+    stepIndex: Int
+    passId: Int
+    passName: String
+    spec: TypedDispatchSpec
+    precedingBarriers: List<GraphBarrier>
+  end
+
+  record ExecutionPlan
+    passes: List<PlannedComputePass>
+    totalBarriers: Int
+    culledPassCount: Int
+  end
+
+  choice ExecutionPlanError
+    MissingPassSpec(passId: Int, passName: String)
+    MissingGpuResourceHandle(resourceHandle: Int)
+    MissingGpuSamplerHandle(samplerHandle: Int)
+    MissingBoundResource(passName: String, bindingIndex: Int)
+  end
+
+  record ShaderReloadStatus
+    changed: Bool
+    currentEpoch: Int
+    epochAvailable: Bool
+  end
+
+  function gpuSamplerBinding(samplerHandle: Int, gpuHandle: UInt64) returns GpuResourceBinding
+  do
+    return GpuResourceBinding(
+      resourceHandle: samplerHandle,
+      handleSpace: GpuSamplerResource,
+      gpuHandle: gpuHandle,
+      byteOffset: 0 as UInt64,
+      byteLength: 0 as UInt64,
+    )
+  end
+
+  private function handleSpaceEquals(left: GpuHandleSpace, right: GpuHandleSpace) returns Bool
+  do
+    return match left
+      case GpuGraphResource
+        match right
+          case GpuGraphResource
+            true
+          case GpuSamplerResource
+            false
+        end
+      case GpuSamplerResource
+        match right
+          case GpuGraphResource
+            false
+          case GpuSamplerResource
+            true
+        end
+    end
+  end
+
+  private function findRegisteredPass(registered: List<RegisteredTypedPass>, passId: Int) returns Option<RegisteredTypedPass>
+  do
+    for entryIndex in 0..listLength(registered)
+      let candidate = listGet(registered, entryIndex)
+      if candidate.passId == passId
+        return Some(candidate)
+      end
+    end
+    return None
+  end
+
+  private function collectPassBarriers(barriers: List<GraphBarrier>, stepIndex: Int) returns List<GraphBarrier> effects [alloc]
+  do
+    var matched: List<GraphBarrier> = listNew()
+    for barrierIndex in 0..listLength(barriers)
+      let barrier = listGet(barriers, barrierIndex)
+      if barrier.beforePassIndex == stepIndex
+        listPush(edit matched, barrier)
+      end
+    end
+    return matched
+  end
+
+  function addRegisteredTypedPass(
+    edit builder: RenderGraphBuilder,
+    edit registered: List<RegisteredTypedPass>,
+    dispatch: TypedDispatchSpec
+  ) returns Result<Int, GraphError>
+    effects [alloc]
+  do
+    let passId = try addTypedComputePass(edit builder, dispatch)
+    listPush(edit registered, RegisteredTypedPass(passId: passId, spec: dispatch))
+    return Ok(passId)
+  end
+
+  function buildExecutionPlan(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>
+  ) returns Result<ExecutionPlan, ExecutionPlanError>
+    effects [alloc]
+  do
+    var plannedPasses: List<PlannedComputePass> = listNew()
+    var totalBarriers = 0
+    let passCount = listLength(compiled.orderedPassIds)
+    for stepIndex in 0..passCount
+      let passId = listGet(compiled.orderedPassIds, stepIndex)
+      let passName = listGet(compiled.orderedPassNames, stepIndex)
+      let registeredPass = match findRegisteredPass(registered, passId)
+        case Some(found)
+          found
+        case None
+          return Err(MissingPassSpec(passId: passId, passName: passName))
+      end
+      let preceding = collectPassBarriers(compiled.barriers, stepIndex)
+      totalBarriers = totalBarriers + listLength(preceding)
+      listPush(edit plannedPasses, PlannedComputePass(
+        stepIndex: stepIndex,
+        passId: passId,
+        passName: passName,
+        spec: registeredPass.spec,
+        precedingBarriers: preceding,
+      ))
+    end
+    return Ok(ExecutionPlan(passes: plannedPasses, totalBarriers: totalBarriers, culledPassCount: listLength(compiled.culledPassIds)))
+  end
+
+  function resolveGpuResourceBinding(
+    gpuHandles: List<GpuResourceBinding>,
+    resourceHandle: Int
+  ) returns Result<GpuResourceBinding, ExecutionPlanError>
+  do
+    for entryIndex in 0..listLength(gpuHandles)
+      let candidate = listGet(gpuHandles, entryIndex)
+      if candidate.resourceHandle == resourceHandle and handleSpaceEquals(candidate.handleSpace, GpuGraphResource)
+        return Ok(candidate)
+      end
+    end
+    return Err(MissingGpuResourceHandle(resourceHandle: resourceHandle))
+  end
+
+  function resolveGpuSamplerBinding(
+    gpuHandles: List<GpuResourceBinding>,
+    samplerHandle: Int
+  ) returns Result<GpuResourceBinding, ExecutionPlanError>
+  do
+    for entryIndex in 0..listLength(gpuHandles)
+      let candidate = listGet(gpuHandles, entryIndex)
+      if candidate.resourceHandle == samplerHandle and handleSpaceEquals(candidate.handleSpace, GpuSamplerResource)
+        return Ok(candidate)
+      end
+    end
+    return Err(MissingGpuSamplerHandle(samplerHandle: samplerHandle))
+  end
+
+  function resolveGpuBindingForKind(
+    gpuHandles: List<GpuResourceBinding>,
+    resourceHandle: Int,
+    bindingKind: String
+  ) returns Result<GpuResourceBinding, ExecutionPlanError>
+  do
+    if bindingKind == "sampler"
+      return resolveGpuSamplerBinding(gpuHandles, resourceHandle)
+    end
+    return resolveGpuResourceBinding(gpuHandles, resourceHandle)
+  end
+
+  private function isAsciiWhitespace(codePoint: Int) returns Bool
+  do
+    return codePoint == 32 or codePoint == 9 or codePoint == 10 or codePoint == 13
+  end
+
+  function parseEpochText(rawText: String) returns Option<Int>
+  do
+    let totalLength = stringLength(rawText)
+    var startCursor = 0
+    while startCursor < totalLength and isAsciiWhitespace(stringByteAt(rawText, startCursor))
+      startCursor = startCursor + 1
+    end
+    var endCursor = totalLength
+    while endCursor > startCursor and isAsciiWhitespace(stringByteAt(rawText, endCursor - 1))
+      endCursor = endCursor - 1
+    end
+    if startCursor >= endCursor
+      return None
+    end
+    let epochUpperBound = 9223372036854775807
+    var parsedValue = 0
+    for cursor in startCursor..endCursor
+      let digitCode = stringByteAt(rawText, cursor)
+      if digitCode < 48 or digitCode > 57
+        return None
+      end
+      let digit = digitCode - 48
+      if parsedValue > (epochUpperBound - digit) / 10
+        return None
+      end
+      parsedValue = parsedValue * 10 + digit
+    end
+    return Some(parsedValue)
+  end
+
+  function evaluateShaderReloadEpoch(epochText: Option<String>, lastEpoch: Int) returns ShaderReloadStatus
+  do
+    return match epochText
+      case None
+        ShaderReloadStatus(changed: false, currentEpoch: lastEpoch, epochAvailable: false)
+      case Some(rawText)
+        match parseEpochText(rawText)
+          case None
+            ShaderReloadStatus(changed: false, currentEpoch: lastEpoch, epochAvailable: false)
+          case Some(epochValue)
+            ShaderReloadStatus(changed: epochValue != lastEpoch, currentEpoch: epochValue, epochAvailable: true)
+        end
+    end
+  end
+
+  function defaultShaderEpochPath(workspaceRoot: String) returns String effects [alloc]
+  do
+    if stringLength(workspaceRoot) == 0
+      return ".spur-dev/shaders/epoch.txt"
+    end
+    return workspaceRoot + "/.spur-dev/shaders/epoch.txt"
+  end
+
+  function executionPlanErrorMessage(error: ExecutionPlanError) returns String effects [alloc]
+  do
+    return match error
+      case MissingPassSpec(passId, passName)
+        "execution plan missing typed dispatch specification for pass #" + intToString(passId) + " (" + passName + ")"
+      case MissingGpuResourceHandle(resourceHandle)
+        "execution plan missing GPU handle for graph resource #" + intToString(resourceHandle)
+      case MissingGpuSamplerHandle(samplerHandle)
+        "execution plan missing GPU handle for sampler #" + intToString(samplerHandle)
+      case MissingBoundResource(passName, bindingIndex)
+        "execution plan missing bound resource at binding #" + intToString(bindingIndex) + " in pass '" + passName + "'"
+    end
+  end
+end

@@ -1,0 +1,189 @@
+namespace spur::gfx::typed_dispatch_tests
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  use spur::gfx::graph_executor
+
+  use spur::platform::metal_typed_dispatch
+
+  use spur::platform::vulkan_typed_dispatch
+
+  -- Metal and Vulkan typed compute dispatch planner tests, including multi-reader Vulkan RAW visibility.
+
+  private function successiveReadersReflectionJson() returns String effects [alloc]
+  do
+    let vec4Layout = "\"elementType\":\"Vec4f\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]"
+    let passWrite = "{\"name\":\"write_shared\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":0,\"name\":\"sharedData\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vec4Layout + "}]}"
+    let passStorageRead = "{\"name\":\"read_storage\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":0,\"name\":\"sharedData\",\"kind\":\"storage_read\",\"accessMode\":\"read\"," + vec4Layout + "},{\"index\":1,\"name\":\"storageOut\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vec4Layout + "}]}"
+    let passUniformRead = "{\"name\":\"read_uniform\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":0,\"name\":\"sharedData\",\"kind\":\"uniform\",\"accessMode\":\"read\"," + vec4Layout + "},{\"index\":1,\"name\":\"uniformOut\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vec4Layout + "}]}"
+    let passRewrite = "{\"name\":\"rewrite_shared\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":0,\"name\":\"sharedData\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vec4Layout + "}]}"
+    return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + passWrite + "," + passStorageRead + "," + passUniformRead + "," + passRewrite + "]}"
+  end
+
+  private function hasVkBarrier(barriers: List<VkPipelineBarrier2Command>, resourceId: Int) returns Bool
+  do
+    for entryIndex in 0..listLength(barriers)
+      if listGet(barriers, entryIndex).resourceId == resourceId
+        return true
+      end
+    end
+    return false
+  end
+
+  private function findVkBarrier(barriers: List<VkPipelineBarrier2Command>, resourceId: Int) returns VkPipelineBarrier2Command
+  do
+    for entryIndex in 0..listLength(barriers)
+      if listGet(barriers, entryIndex).resourceId == resourceId
+        return listGet(barriers, entryIndex)
+      end
+    end
+    assert(false)
+    return listGet(barriers, 0)
+  end
+
+  private function findMetalBarrier(barriers: List<MetalMemoryBarrierCommand>, resourceId: Int) returns MetalMemoryBarrierCommand
+  do
+    for entryIndex in 0..listLength(barriers)
+      if listGet(barriers, entryIndex).resourceId == resourceId
+        return listGet(barriers, entryIndex)
+      end
+    end
+    assert(false)
+    return listGet(barriers, 0)
+  end
+
+  private function planSuccessiveReaders(storageFirst: Bool, includeRewrite: Bool) returns VkDispatchCommandList effects [alloc]
+  do
+    let module = mustParseModule(successiveReadersReflectionJson())
+    let writeShader = mustFindShader(module, "write_shared")
+    let storageShader = mustFindShader(module, "read_storage")
+    let uniformShader = mustFindShader(module, "read_uniform")
+    let rewriteShader = mustFindShader(module, "rewrite_shared")
+    var builder = graphBuilderNew()
+    let sharedId = mustAddResource(edit builder, graphExternalBuffer("sharedData", 1024))
+    let storageOutId = mustAddResource(edit builder, graphExternalBuffer("storageOut", 1024))
+    let uniformOutId = mustAddResource(edit builder, graphExternalBuffer("uniformOut", 1024))
+    let groups = WorkgroupExtent(4, 1, 1)
+    let writeDispatch = mustDispatch(writeShader, [BoundResource(0, sharedId, "storage_edit", "edit", 16)], groups)
+    let storageDispatch = mustDispatch(storageShader, [BoundResource(0, sharedId, "storage_read", "read", 16), BoundResource(1, storageOutId, "storage_edit", "edit", 16)], groups)
+    let uniformDispatch = mustDispatch(uniformShader, [BoundResource(0, sharedId, "uniform", "read", 16), BoundResource(1, uniformOutId, "storage_edit", "edit", 16)], groups)
+    var registered: List<RegisteredTypedPass> = listNew()
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, writeDispatch))
+    if storageFirst
+      assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, storageDispatch))
+      assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, uniformDispatch))
+    else
+      assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, uniformDispatch))
+      assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, storageDispatch))
+    end
+    if includeRewrite
+      let rewriteDispatch = mustDispatch(rewriteShader, [BoundResource(0, sharedId, "storage_edit", "edit", 16)], groups)
+      assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, rewriteDispatch))
+    end
+    let compiled = mustCompileGraph(builder)
+    let gpuHandles: List<GpuResourceBinding> = [graphHandle(sharedId, 11000 as UInt64, 1024 as UInt64), graphHandle(storageOutId, 12000 as UInt64, 1024 as UInt64), graphHandle(uniformOutId, 13000 as UInt64, 1024 as UInt64)]
+    return mustPlanVulkan(compiled, registered, gpuHandles)
+  end
+
+  test "Metal per-kind slots, threadgroup memory, texture scopes, Vulkan image/RMW/uniform masks, and fail-closed handles" effects [alloc]
+  do
+    let emitterModule = mustParseModule(realEmitterReflectionJson())
+    let writeShader = mustFindShader(emitterModule, "stage_write_image")
+    let sampleShader = mustFindShader(emitterModule, "stage_sample_and_rmw")
+    let followupShader = mustFindShader(emitterModule, "stage_rmw_followup")
+    var builder = graphBuilderNew()
+    let imageId = mustAddResource(edit builder, graphTransientTexture("surfaceImage", 65536, 256))
+    let positionsId = mustAddResource(edit builder, graphTransientBuffer("positions", 4096, 256))
+    let matrixId = mustAddResource(edit builder, graphTransientBuffer("matrixFeed", 64, 256))
+    let accumId = mustAddResource(edit builder, graphExternalBuffer("accumBuffer", 4096))
+
+    let writeDispatch = mustDispatch(writeShader, [BoundResource(0, imageId, "texture_2d", "edit", 0), BoundResource(1, positionsId, "storage_edit", "edit", 16), BoundResource(2, matrixId, "storage_edit", "edit", 16)], WorkgroupExtent(4, 4, 1))
+    let sampleDispatch = mustDispatch(sampleShader, [BoundResource(0, imageId, "texture_2d", "read", 0), BoundResource(1, 0, "sampler", "read", 0), BoundResource(2, matrixId, "uniform", "read", 32), BoundResource(3, positionsId, "storage_read", "read", 16), BoundResource(4, accumId, "storage_edit", "edit", 16)], WorkgroupExtent(4, 1, 1))
+    let followupDispatch = mustDispatch(followupShader, [BoundResource(0, accumId, "storage_edit", "edit", 16), BoundResource(1, matrixId, "uniform", "read", 32)], WorkgroupExtent(4, 1, 1))
+
+    var registered: List<RegisteredTypedPass> = listNew()
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, writeDispatch))
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, sampleDispatch))
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, followupDispatch))
+    let compiled = mustCompileGraph(builder)
+
+    let missingSamplerHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), graphHandle(positionsId, 20002 as UInt64, 4096 as UInt64), graphHandle(matrixId, 30003 as UInt64, 64 as UInt64), graphHandle(accumId, 40004 as UInt64, 4096 as UInt64)]
+    assert(match metalPlanTypedDispatch(compiled, registered, missingSamplerHandles)
+      case Err(MissingGpuSamplerHandle(handle))
+        handle == 0
+      else
+        false
+    end)
+    assert(match vulkanPlanTypedDispatch(compiled, registered, missingSamplerHandles)
+      case Err(MissingGpuSamplerHandle(handle))
+        handle == 0
+      else
+        false
+    end)
+    let missingBufferHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), gpuSamplerBinding(0, 90001 as UInt64)]
+    assert(match metalPlanTypedDispatch(compiled, registered, missingBufferHandles)
+      case Err(MissingGpuResourceHandle(_))
+        true
+      else
+        false
+    end)
+    assert(match vulkanPlanTypedDispatch(compiled, registered, missingBufferHandles)
+      case Err(MissingGpuResourceHandle(_))
+        true
+      else
+        false
+    end)
+    let completeHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), graphHandle(positionsId, 20002 as UInt64, 4096 as UInt64), graphHandle(matrixId, 30003 as UInt64, 64 as UInt64), graphHandle(accumId, 40004 as UInt64, 4096 as UInt64), gpuSamplerBinding(0, 90001 as UInt64)]
+    let metalPlan = mustPlanMetal(compiled, registered, completeHandles)
+    let metalWrite = listGet(metalPlan.passes, 0)
+    let metalSample = listGet(metalPlan.passes, 1)
+    assert(listGet(metalWrite.bufferBindings, 0).bindingIndex == 0 and listGet(metalWrite.bufferBindings, 0).selector == "setTexture:atIndex:")
+    assert(listGet(metalWrite.bufferBindings, 1).bindingIndex == 0 and listGet(metalWrite.bufferBindings, 2).bindingIndex == 1)
+    assert(listLength(metalWrite.threadgroupMemoryBindings) == 2 and listGet(metalWrite.threadgroupMemoryBindings, 0).selector == "setThreadgroupMemoryLength:atIndex:")
+    assert(listGet(metalWrite.threadgroupMemoryBindings, 0).bindingIndex == 0 and listGet(metalWrite.threadgroupMemoryBindings, 0).lengthBytes == 256)
+    assert(listGet(metalWrite.threadgroupMemoryBindings, 1).bindingIndex == 1 and listGet(metalWrite.threadgroupMemoryBindings, 1).lengthBytes == 1024)
+    assert(listGet(metalSample.bufferBindings, 0).bindingIndex == 0 and listGet(metalSample.bufferBindings, 0).gpuBufferHandle == 10001 as UInt64)
+    assert(listGet(metalSample.bufferBindings, 1).bindingIndex == 0 and listGet(metalSample.bufferBindings, 1).selector == "setSamplerState:atIndex:" and listGet(metalSample.bufferBindings, 1).gpuBufferHandle == 90001 as UInt64)
+    assert(listGet(metalSample.bufferBindings, 2).bindingIndex == 0 and listGet(metalSample.bufferBindings, 3).bindingIndex == 1 and listGet(metalSample.bufferBindings, 4).bindingIndex == 2)
+    assert(findMetalBarrier(metalSample.barriers, imageId).scopeBits == 2 as UInt64 and findMetalBarrier(metalSample.barriers, positionsId).scopeBits == 1 as UInt64)
+    assert(metalSample.combinedBarrierScopeBits == 3 as UInt64 and listLength(metalSample.threadgroupMemoryBindings) == 1)
+
+    let vulkanPlan = mustPlanVulkan(compiled, registered, completeHandles)
+    let vkWrite = listGet(vulkanPlan.passes, 0)
+    let vkSample = listGet(vulkanPlan.passes, 1)
+    let vkFollowup = listGet(vulkanPlan.passes, 2)
+    assert(listGet(vkWrite.descriptorBindings, 0).descriptorType == 3 as UInt32)
+    assert(listGet(vkSample.descriptorBindings, 0).descriptorType == 2 as UInt32 and listGet(vkSample.descriptorBindings, 1).descriptorType == 0 as UInt32 and listGet(vkSample.descriptorBindings, 1).gpuBufferHandle == 90001 as UInt64)
+    let imageBarrier = findVkBarrier(vkSample.barriers, imageId)
+    assert(imageBarrier.isImageBarrier and imageBarrier.oldLayout == 1 as UInt32 and imageBarrier.newLayout == 5 as UInt32 and imageBarrier.dstAccessMask == 32 as UInt64)
+    let uniformBarrier = findVkBarrier(vkSample.barriers, matrixId)
+    assert(not uniformBarrier.isImageBarrier and uniformBarrier.srcAccessMask == 64 as UInt64 and uniformBarrier.dstAccessMask == 8 as UInt64)
+    let rmwBarrier = findVkBarrier(vkFollowup.barriers, accumId)
+    assert(rmwBarrier.srcAccessMask == 64 as UInt64 and rmwBarrier.dstAccessMask == 96 as UInt64)
+  end
+
+  test "Vulkan RAW barrier aggregates dstAccessMask across contiguous storage_read and uniform readers" effects [alloc]
+  do
+    let storageThenUniform = planSuccessiveReaders(true, false)
+    assert(listLength(storageThenUniform.passes) == 3 and storageThenUniform.totalBarriers == 1)
+    let firstRaw = findVkBarrier(listGet(storageThenUniform.passes, 1).barriers, 0)
+    assert(firstRaw.srcAccessMask == 64 as UInt64 and firstRaw.dstAccessMask == 40 as UInt64)
+    assert(not hasVkBarrier(listGet(storageThenUniform.passes, 2).barriers, 0))
+
+    let uniformThenStorage = planSuccessiveReaders(false, false)
+    assert(listLength(uniformThenStorage.passes) == 3 and uniformThenStorage.totalBarriers == 1)
+    let reverseRaw = findVkBarrier(listGet(uniformThenStorage.passes, 1).barriers, 0)
+    assert(reverseRaw.srcAccessMask == 64 as UInt64 and reverseRaw.dstAccessMask == 40 as UInt64)
+    assert(not hasVkBarrier(listGet(uniformThenStorage.passes, 2).barriers, 0))
+
+    let boundedByWriter = planSuccessiveReaders(true, true)
+    assert(listLength(boundedByWriter.passes) == 4 and boundedByWriter.totalBarriers == 2)
+    let boundedRaw = findVkBarrier(listGet(boundedByWriter.passes, 1).barriers, 0)
+    assert(boundedRaw.dstAccessMask == 40 as UInt64 and not hasVkBarrier(listGet(boundedByWriter.passes, 2).barriers, 0))
+    let trailingWar = findVkBarrier(listGet(boundedByWriter.passes, 3).barriers, 0)
+    assert(trailingWar.dstAccessMask == 96 as UInt64)
+  end
+end

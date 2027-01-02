@@ -1,0 +1,367 @@
+namespace spur::gfx::typed_dispatch_tests
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  use spur::gfx::graph_executor
+
+  use spur::platform::metal_typed_dispatch
+
+  use spur::platform::vulkan_typed_dispatch
+
+  use spur::platform::vulkan_constants
+
+  -- End-to-end pure-SPUR tests for Batch F E7: spur-gpu-reflect/1 parsing, typed compute dispatch
+  -- validation, automatic RenderGraph hazard synthesis, and shader hot-reload epochs.
+
+  function twoPassReflectionJson() returns String effects [alloc]
+  do
+    let passOne = "{\"name\":\"simulate_particles\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":24,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[{\"name\":\"position\",\"std140Offset\":0,\"std430Offset\":0,\"metalOffset\":0,\"size\":16,\"alignment\":16,\"paddingBefore\":0},{\"name\":\"velocity\",\"std140Offset\":16,\"std430Offset\":16,\"metalOffset\":16,\"size\":16,\"alignment\":16,\"paddingBefore\":0}]},{\"index\":1,\"name\":\"simParams\",\"kind\":\"uniform\",\"accessMode\":\"read\",\"elementType\":\"SimParams\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
+    let passTwo = "{\"name\":\"bucket_particles\",\"stage\":\"compute\",\"workgroup\":[128,1,1],\"usesBarriers\":true,\"usesWorkgroupMemory\":true,\"occupancy\":{\"sharedMemoryBytes\":2048,\"estimatedVgprs\":36,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_read\",\"accessMode\":\"read\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[]},{\"index\":1,\"name\":\"buckets\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"BucketCell\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
+    let vertexShader = "{\"name\":\"draw_particles_vs\",\"stage\":\"vertex\",\"workgroup\":[1,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":16,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[]}"
+    return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + passOne + "," + passTwo + "," + vertexShader + "]}"
+  end
+
+  function realEmitterReflectionJson() returns String effects [alloc]
+  do
+    let vector3Layout = "\"elementType\":\"Vec3f\",\"std140Size\":12,\"std140Align\":16,\"std430Size\":12,\"std430Align\":16,\"metalSize\":16,\"fields\":[]"
+    let matrix2Layout = "\"elementType\":\"Mat2f\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":16,\"std430Align\":8,\"metalSize\":16,\"fields\":[]"
+    let textureLayout = "\"elementType\":\"Texture2D\",\"std140Size\":0,\"std140Align\":0,\"std430Size\":0,\"std430Align\":0,\"metalSize\":0,\"fields\":[]"
+    let samplerLayout = "\"elementType\":\"Sampler\",\"std140Size\":0,\"std140Align\":0,\"std430Size\":0,\"std430Align\":0,\"metalSize\":0,\"fields\":[]"
+    let floatLayout = "\"elementType\":\"Float32\",\"std140Size\":4,\"std140Align\":4,\"std430Size\":4,\"std430Align\":4,\"metalSize\":4,\"fields\":[]"
+    let vector4Layout = "\"elementType\":\"Vec4f\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]"
+    let stageWrite = "{\"name\":\"stage_write_image\",\"stage\":\"compute\",\"workgroup\":[8,8,1],\"usesBarriers\":true,\"usesWorkgroupMemory\":true,\"occupancy\":{\"sharedMemoryBytes\":1280,\"estimatedVgprs\":32,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"outputImage\",\"kind\":\"texture_2d\",\"accessMode\":\"edit\"," + textureLayout + "},{\"index\":1,\"name\":\"positions\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vector3Layout + "},{\"index\":2,\"name\":\"matrixFeed\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + matrix2Layout + "},{\"index\":-1,\"name\":\"tileCache\",\"kind\":\"workgroup\",\"accessMode\":\"edit\"," + floatLayout + "},{\"index\":-1,\"name\":\"scratchData\",\"kind\":\"workgroup\",\"accessMode\":\"edit\"," + vector4Layout + "}]}"
+    let stageSample = "{\"name\":\"stage_sample_and_rmw\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":true,\"usesWorkgroupMemory\":true,\"occupancy\":{\"sharedMemoryBytes\":256,\"estimatedVgprs\":40,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"sourceImage\",\"kind\":\"texture_2d\",\"accessMode\":\"read\"," + textureLayout + "},{\"index\":1,\"name\":\"linearSampler\",\"kind\":\"sampler\",\"accessMode\":\"read\"," + samplerLayout + "},{\"index\":2,\"name\":\"matrixUniform\",\"kind\":\"uniform\",\"accessMode\":\"read\"," + matrix2Layout + "},{\"index\":3,\"name\":\"positionsRead\",\"kind\":\"storage_read\",\"accessMode\":\"read\"," + vector3Layout + "},{\"index\":4,\"name\":\"accumBuffer\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vector3Layout + "},{\"index\":-1,\"name\":\"sharedScratch\",\"kind\":\"workgroup\",\"accessMode\":\"edit\"," + floatLayout + "}]}"
+    let stageFollowup = "{\"name\":\"stage_rmw_followup\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":20,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"accumBuffer\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\"," + vector3Layout + "},{\"index\":1,\"name\":\"matrixUniform\",\"kind\":\"uniform\",\"accessMode\":\"read\"," + matrix2Layout + "}]}"
+    return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + stageWrite + "," + stageSample + "," + stageFollowup + "]}"
+  end
+
+  function mustParseModule(jsonText: String) returns ReflectedModule effects [alloc]
+  do
+    return match parseShaderReflectionJson(jsonText)
+      case Ok(parsed)
+        parsed
+      case Err(_)
+        assert(false)
+        ReflectedModule("", listNew())
+    end
+  end
+
+  function mustFindShader(module: ReflectedModule, shaderName: String) returns ReflectedShader effects [alloc]
+  do
+    return match findReflectedShader(module, shaderName)
+      case Some(found)
+        found
+      case None
+        assert(false)
+        ReflectedShader("", "", WorkgroupExtent(0, 0, 0), false, false, ReflectedOccupancy(0, 0, 0, listNew()), listNew())
+    end
+  end
+
+  function mustAddResource(edit builder: RenderGraphBuilder, descriptor: GraphResourceDescriptor) returns Int
+    effects [alloc]
+  do
+    return match graphAddResource(edit builder, descriptor)
+      case Ok(identifier)
+        identifier
+      case Err(_)
+        assert(false)
+        -1
+    end
+  end
+
+  function mustDispatch(
+    shader: ReflectedShader,
+    bindings: List<BoundResource>,
+    workgroups: WorkgroupExtent
+  ) returns TypedDispatchSpec
+    effects [alloc]
+  do
+    return match validateTypedDispatch(shader, bindings, workgroups)
+      case Ok(dispatch)
+        dispatch
+      case Err(_)
+        assert(false)
+        TypedDispatchSpec(shader, workgroups, listNew())
+    end
+  end
+
+  function mustCompileGraph(builder: RenderGraphBuilder) returns CompiledRenderGraph effects [alloc]
+  do
+    return match graphCompile(builder)
+      case Ok(graph)
+        graph
+      case Err(_)
+        assert(false)
+        CompiledRenderGraph(listNew(), listNew(), listNew(), listNew(), listNew(), GraphAliasPlan(listNew(), 0, 0, 0, 0.0))
+    end
+  end
+
+  function mustPlanMetal(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns MetalDispatchCommandList
+    effects [alloc]
+  do
+    return match metalPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        MetalDispatchCommandList(listNew(), 0, 0)
+    end
+  end
+
+  function mustPlanVulkan(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns VkDispatchCommandList
+    effects [alloc]
+  do
+    return match vulkanPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        VkDispatchCommandList(listNew(), 0, 0)
+    end
+  end
+
+  function graphHandle(resourceId: Int, gpuHandle: UInt64, byteLength: UInt64) returns GpuResourceBinding
+  do
+    return GpuResourceBinding(resourceId, GpuGraphResource, gpuHandle, 0 as UInt64, byteLength)
+  end
+
+  function assertPassAdded(outcome: Result<Int, GraphError>)
+  do
+    match outcome
+      case Ok(_)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  private function isDispatchValid(outcome: Result<TypedDispatchSpec, DispatchValidationError>) returns Bool
+  do
+    return match outcome
+      case Ok(_)
+        true
+      case Err(_)
+        false
+    end
+  end
+
+  private function expectInvalidJson(jsonText: String) effects [alloc]
+  do
+    assert(match parseShaderReflectionJson(jsonText)
+      case Err(InvalidJson(_))
+        true
+      else
+        false
+    end)
+  end
+
+  private function expectMalformedBinding(jsonText: String) effects [alloc]
+  do
+    assert(match parseShaderReflectionJson(jsonText)
+      case Err(MalformedBinding(_))
+        true
+      else
+        false
+    end)
+  end
+
+  test "parseShaderReflectionJson supports workgroup -1, overflow-safe counts, and rejects duplicates" effects [alloc]
+  do
+    let module = mustParseModule(twoPassReflectionJson())
+    let passOne = mustFindShader(module, "simulate_particles")
+    let passTwo = mustFindShader(module, "bucket_particles")
+    assert(module.schema == "spur-gpu-reflect/1" and listLength(module.shaders) == 3)
+    assert(passOne.stage == "compute" and passOne.workgroup.groupsX == 64)
+    assert(listLength(listGet(passOne.bindings, 0).fields) == 2 and listGet(listGet(passOne.bindings, 0).fields, 1).std430Offset == 16)
+    assert(passTwo.usesBarriers and passTwo.usesWorkgroupMemory and passTwo.occupancy.sharedMemoryBytes == 2048)
+
+    let emitterModule = mustParseModule(realEmitterReflectionJson())
+    let writeShader = mustFindShader(emitterModule, "stage_write_image")
+    assert(listLength(writeShader.bindings) == 5 and listGet(writeShader.bindings, 3).index == -1 and listGet(writeShader.bindings, 4).index == -1)
+
+    assert(computeWorkgroupCount(1000, 64) == 16 and computeWorkgroupCount(64, 64) == 1 and computeWorkgroupCount(0, 64) == 0)
+    assert(computeWorkgroupCount(9223372036854775807, 64) == 144115188075855872)
+    assert(computeWorkgroupCount(9223372036854775807, 1) == 9223372036854775807)
+    assert(computeWorkgroupCount(9223372036854775807, 9223372036854775807) == 1)
+
+    assert(match parseShaderReflectionJson("{\"schema\":\"spur-gpu-reflect/99\",\"shaders\":[]}")
+      case Err(UnsupportedSchema(found))
+        found == "spur-gpu-reflect/99"
+      else
+        false
+    end)
+    expectInvalidJson("{\"schema\":\"spur-gpu-reflect/1\",\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[]}")
+    expectInvalidJson("{\"schema\":\"spur-gpu-reflect/1\",\"schem\\u0061\":\"spur-gpu-reflect/1\",\"shaders\":[]}")
+    expectInvalidJson("{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[{\"name\":\"dup\",\"name\":\"dup\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[]}]}")
+    let duplicateShader = "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[{\"name\":\"same\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[]},{\"name\":\"same\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[]}]}"
+    assert(match parseShaderReflectionJson(duplicateShader)
+      case Err(MalformedShader(_))
+        true
+      else
+        false
+    end)
+    expectMalformedBinding("{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[{\"name\":\"broken\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":-1,\"name\":\"buffer\",\"kind\":\"storage_read\",\"accessMode\":\"read\",\"elementType\":\"Float32\",\"std140Size\":4,\"std140Align\":4,\"std430Size\":4,\"std430Align\":4,\"metalSize\":4}]}]}")
+    expectMalformedBinding("{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[{\"name\":\"broken\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":true,\"bindings\":[{\"index\":-2,\"name\":\"shared\",\"kind\":\"workgroup\",\"accessMode\":\"edit\",\"elementType\":\"Float32\",\"std140Size\":4,\"std140Align\":4,\"std430Size\":4,\"std430Align\":4,\"metalSize\":4}]}]}")
+  end
+
+  test "validateTypedDispatch enforces aligned strides, bounds, no duplicates/extras, and no read/edit aliasing" effects [alloc]
+  do
+    let module = mustParseModule(twoPassReflectionJson())
+    let passOne = mustFindShader(module, "simulate_particles")
+    let vertexShader = mustFindShader(module, "draw_particles_vs")
+    let groups = WorkgroupExtent(16, 1, 1)
+    let uniformBinding = BoundResource(1, 0, "uniform", "read", 16)
+    let validBindings: List<BoundResource> = [BoundResource(0, 1, "storage_edit", "edit", 32), uniformBinding]
+    assert(isDispatchValid(validateTypedDispatch(passOne, validBindings, groups)))
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_read", "read", 32), uniformBinding], groups)
+      case Err(AccessModeMismatch(bindingIndex, _, _))
+        bindingIndex == 0
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "uniform", "edit", 32), uniformBinding], groups)
+      case Err(KindMismatch(bindingIndex, _, _))
+        bindingIndex == 0
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 24), uniformBinding], groups)
+      case Err(StrideMismatch(bindingIndex, expectedBytes, actualBytes))
+        bindingIndex == 0 and expectedBytes == 32 and actualBytes == 24
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 32)], groups)
+      case Err(MissingBinding(bindingIndex, _))
+        bindingIndex == 1
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(vertexShader, listNew(), groups)
+      case Err(NonComputeStage(stage))
+        stage == "vertex"
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, validBindings, WorkgroupExtent(0, 1, 1))
+      case Err(ZeroWorkgroups(_))
+        true
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, validBindings, WorkgroupExtent(4294967296, 1, 1))
+      case Err(WorkgroupsOutOfRange(_))
+        true
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 32), uniformBinding, uniformBinding], groups)
+      case Err(DuplicateBinding(bindingIndex))
+        bindingIndex == 1
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 32), uniformBinding, BoundResource(9, 2, "uniform", "read", 16)], groups)
+      case Err(UnexpectedBinding(bindingIndex))
+        bindingIndex == 9
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 5, "storage_edit", "edit", 32), BoundResource(1, 5, "uniform", "read", 16)], groups)
+      case Err(AliasedResourceBinding(resourceHandle, firstIndex, secondIndex))
+        resourceHandle == 5 and firstIndex == 0 and secondIndex == 1
+      else
+        false
+    end)
+    let emitterModule = mustParseModule(realEmitterReflectionJson())
+    let writeShader = mustFindShader(emitterModule, "stage_write_image")
+    let sampleShader = mustFindShader(emitterModule, "stage_sample_and_rmw")
+    assert(match validateTypedDispatch(writeShader, [BoundResource(0, 0, "texture_2d", "edit", 0), BoundResource(1, 7, "storage_edit", "edit", 16), BoundResource(2, 7, "storage_edit", "edit", 16)], groups)
+      case Err(AliasedResourceBinding(resourceHandle, _, _))
+        resourceHandle == 7
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(writeShader, [BoundResource(0, 0, "texture_2d", "edit", 0), BoundResource(1, 1, "storage_edit", "edit", 16), BoundResource(2, 2, "storage_edit", "edit", 16), BoundResource(-1, 3, "workgroup", "edit", 4)], groups)
+      case Err(UnexpectedBinding(bindingIndex))
+        bindingIndex == -1
+      else
+        false
+    end)
+    let matStd140: List<BoundResource> = [BoundResource(0, 0, "texture_2d", "read", 0), BoundResource(1, 0, "sampler", "read", 0), BoundResource(2, 1, "uniform", "read", 32), BoundResource(3, 1, "storage_read", "read", 16), BoundResource(4, 3, "storage_edit", "edit", 16)]
+    let matMetal: List<BoundResource> = [BoundResource(0, 0, "texture_2d", "read", 0), BoundResource(1, 0, "sampler", "read", 0), BoundResource(2, 1, "uniform", "read", 16), BoundResource(3, 2, "storage_read", "read", 16), BoundResource(4, 3, "storage_edit", "edit", 16)]
+    let vector3Unaligned: List<BoundResource> = [BoundResource(0, 0, "texture_2d", "read", 0), BoundResource(1, 0, "sampler", "read", 0), BoundResource(2, 1, "uniform", "read", 32), BoundResource(3, 2, "storage_read", "read", 12), BoundResource(4, 3, "storage_edit", "edit", 16)]
+    assert(isDispatchValid(validateTypedDispatch(sampleShader, matStd140, WorkgroupExtent(4294967295, 1, 1))))
+    assert(isDispatchValid(validateTypedDispatch(sampleShader, matMetal, groups)))
+    assert(match validateTypedDispatch(sampleShader, vector3Unaligned, groups)
+      case Err(StrideMismatch(bindingIndex, expectedBytes, actualBytes))
+        bindingIndex == 3 and expectedBytes == 16 and actualBytes == 12
+      else
+        false
+    end)
+  end
+
+  test "addTypedComputePass is atomic on invalid resource and plans two-pass RAW barrier" effects [alloc]
+  do
+    let module = mustParseModule(twoPassReflectionJson())
+    let simulateShader = mustFindShader(module, "simulate_particles")
+    let bucketShader = mustFindShader(module, "bucket_particles")
+    var builder = graphBuilderNew()
+    let settingsId = mustAddResource(edit builder, graphExternalBuffer("simParams", 16))
+    let particlesId = mustAddResource(edit builder, graphTransientBuffer("particles", 32768, 256))
+    let bucketsId = mustAddResource(edit builder, graphExternalBuffer("buckets", 4096))
+
+    let brokenDispatch = mustDispatch(simulateShader, [BoundResource(0, particlesId, "storage_edit", "edit", 32), BoundResource(1, 999, "uniform", "read", 16)], WorkgroupExtent(16, 1, 1))
+    assert(match addTypedComputePass(edit builder, brokenDispatch)
+      case Err(GraphUnknownResource(missingId))
+        missingId == 999
+      else
+        false
+    end)
+    assert(listLength(builder.passes) == 0)
+
+    let simulateDispatch = mustDispatch(simulateShader, [BoundResource(0, particlesId, "storage_edit", "edit", 32), BoundResource(1, settingsId, "uniform", "read", 16)], WorkgroupExtent(computeWorkgroupCount(1024, simulateShader.workgroup.groupsX), 1, 1))
+    let bucketDispatch = mustDispatch(bucketShader, [BoundResource(0, particlesId, "storage_read", "read", 32), BoundResource(1, bucketsId, "storage_edit", "edit", 16)], WorkgroupExtent(computeWorkgroupCount(1024, bucketShader.workgroup.groupsX), 1, 1))
+    var registered: List<RegisteredTypedPass> = listNew()
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, bucketDispatch))
+    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, simulateDispatch))
+    let compiled = mustCompileGraph(builder)
+    assert(listLength(compiled.orderedPassNames) == 2 and listGet(compiled.orderedPassNames, 0) == "simulate_particles")
+    assert(listLength(compiled.barriers) == 1 and graphBarrierKindEquals(listGet(compiled.barriers, 0).kind, BarrierReadAfterWrite))
+
+    let gpuHandles: List<GpuResourceBinding> = [graphHandle(settingsId, 4096 as UInt64, 16 as UInt64), graphHandle(particlesId, 8192 as UInt64, 32768 as UInt64), graphHandle(bucketsId, 12288 as UInt64, 4096 as UInt64)]
+    let metalPlan = mustPlanMetal(compiled, registered, gpuHandles)
+    assert(metalPlan.totalDispatches == 2 and metalPlan.totalBarriers == 1 and listGet(listGet(metalPlan.passes, 1).barriers, 0).scopeBits == 1 as UInt64)
+    let vulkanPlan = mustPlanVulkan(compiled, registered, gpuHandles)
+    let vkBarrier = listGet(listGet(vulkanPlan.passes, 1).barriers, 0)
+    assert(vkBarrier.srcAccessMask == 64 as UInt64 and vkBarrier.dstAccessMask == vkAccess2ShaderReadBit() and not vkBarrier.isImageBarrier)
+  end
+
+  test "evaluateShaderReloadEpoch handles missing, transition, steady, and overflow-safe parseEpochText" effects [alloc]
+  do
+    assert(parseEpochText("9223372036854775807") == Some(9223372036854775807))
+    assert(parseEpochText("9223372036854775808") == None)
+    assert(parseEpochText("99999999999999999999") == None)
+    let missingStatus = evaluateShaderReloadEpoch(None, 0)
+    assert(not missingStatus.changed and not missingStatus.epochAvailable and missingStatus.currentEpoch == 0)
+    let firstRebuild = evaluateShaderReloadEpoch(Some("1\n"), 0)
+    assert(firstRebuild.changed and firstRebuild.epochAvailable and firstRebuild.currentEpoch == 1)
+    let steadyState = evaluateShaderReloadEpoch(Some("1\n"), 1)
+    assert(not steadyState.changed and steadyState.epochAvailable and steadyState.currentEpoch == 1)
+    let secondRebuild = evaluateShaderReloadEpoch(Some(" 2\r\n"), 1)
+    assert(secondRebuild.changed and secondRebuild.epochAvailable and secondRebuild.currentEpoch == 2)
+    let malformedStatus = evaluateShaderReloadEpoch(Some("not-an-epoch"), 2)
+    assert(not malformedStatus.changed and not malformedStatus.epochAvailable and malformedStatus.currentEpoch == 2)
+    assertEq(defaultShaderEpochPath("/demo"), "/demo/.spur-dev/shaders/epoch.txt")
+  end
+end

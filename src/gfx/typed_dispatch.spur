@@ -1,0 +1,302 @@
+namespace spur::gfx::typed_dispatch
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  -- Strongly validated GPU compute dispatch specifications and automatic RenderGraph barrier wiring.
+
+  record BoundResource
+    bindingIndex: Int
+    resourceHandle: Int
+    kind: String
+    accessMode: String
+    elementStrideBytes: Int
+  end
+
+  record TypedDispatchSpec
+    shader: ReflectedShader
+    workgroups: WorkgroupExtent
+    bindings: List<BoundResource>
+  end
+
+  choice DispatchValidationError
+    MissingBinding(bindingIndex: Int, bindingName: String)
+    DuplicateBinding(bindingIndex: Int)
+    UnexpectedBinding(bindingIndex: Int)
+    AliasedResourceBinding(resourceHandle: Int, firstBindingIndex: Int, secondBindingIndex: Int)
+    AccessModeMismatch(bindingIndex: Int, expectedAccess: String, actualAccess: String)
+    KindMismatch(bindingIndex: Int, expectedKind: String, actualKind: String)
+    StrideMismatch(bindingIndex: Int, expectedBytes: Int, actualBytes: Int)
+    NonComputeStage(stage: String)
+    ZeroWorkgroups(workgroups: WorkgroupExtent)
+    WorkgroupsOutOfRange(workgroups: WorkgroupExtent)
+  end
+
+  private record ValidatedBinding
+    reflectedKind: String
+    reflectedAccess: String
+    bound: BoundResource
+  end
+
+  private function bindingKindFamily(kind: String) returns String
+  do
+    if kind == "storage" or kind == "storage_read" or kind == "storage_edit"
+      return "storage"
+    end
+    return kind
+  end
+
+  private function isBufferBindingKind(kind: String) returns Bool
+  do
+    let family = bindingKindFamily(kind)
+    return family == "storage" or family == "uniform"
+  end
+
+  private function alignUpBytes(sizeBytes: Int, alignmentBytes: Int) returns Int
+  do
+    if sizeBytes <= 0 or alignmentBytes <= 1
+      return sizeBytes
+    end
+    let remainder = sizeBytes % alignmentBytes
+    if remainder == 0
+      return sizeBytes
+    end
+    return sizeBytes + (alignmentBytes - remainder)
+  end
+
+  private function findBoundResource(bindings: List<BoundResource>, bindingIndex: Int) returns Option<BoundResource>
+  do
+    for entryIndex in 0..listLength(bindings)
+      let candidate = listGet(bindings, entryIndex)
+      if candidate.bindingIndex == bindingIndex
+        return Some(candidate)
+      end
+    end
+    return None
+  end
+
+  private function hasReflectedNonWorkgroupIndex(bindings: List<ReflectedBinding>, bindingIndex: Int) returns Bool
+  do
+    for entryIndex in 0..listLength(bindings)
+      let candidate = listGet(bindings, entryIndex)
+      if candidate.kind != "workgroup" and candidate.index == bindingIndex
+        return true
+      end
+    end
+    return false
+  end
+
+  private function validateWorkgroupBounds(workgroups: WorkgroupExtent) returns Result<Bool, DispatchValidationError>
+  do
+    let workgroupAxisLimit = 4294967295
+    if workgroups.groupsX <= 0 or workgroups.groupsY <= 0 or workgroups.groupsZ <= 0
+      return Err(ZeroWorkgroups(workgroups: workgroups))
+    end
+    if workgroups.groupsX > workgroupAxisLimit or workgroups.groupsY > workgroupAxisLimit or workgroups.groupsZ > workgroupAxisLimit
+      return Err(WorkgroupsOutOfRange(workgroups: workgroups))
+    end
+    return Ok(true)
+  end
+
+  private function validateDuplicateAndExtraBindings(
+    shader: ReflectedShader,
+    bindings: List<BoundResource>
+  ) returns Result<Bool, DispatchValidationError>
+  do
+    let bindingCount = listLength(bindings)
+    for entryIndex in 0..bindingCount
+      let candidate = listGet(bindings, entryIndex)
+      for priorIndex in 0..entryIndex
+        if listGet(bindings, priorIndex).bindingIndex == candidate.bindingIndex
+          return Err(DuplicateBinding(bindingIndex: candidate.bindingIndex))
+        end
+      end
+      if not hasReflectedNonWorkgroupIndex(shader.bindings, candidate.bindingIndex)
+        return Err(UnexpectedBinding(bindingIndex: candidate.bindingIndex))
+      end
+    end
+    return Ok(true)
+  end
+
+  private function validateBindingStride(
+    reflected: ReflectedBinding,
+    bound: BoundResource
+  ) returns Result<Bool, DispatchValidationError>
+  do
+    if not isBufferBindingKind(reflected.kind)
+      return Ok(true)
+    end
+    let alignedGpuStride = if reflected.kind == "uniform"
+      if reflected.std140Size > 0
+        alignUpBytes(reflected.std140Size, reflected.std140Align)
+      else
+        alignUpBytes(reflected.std430Size, reflected.std430Align)
+      end
+    else
+      alignUpBytes(reflected.std430Size, reflected.std430Align)
+    end
+    let metalStride = reflected.metalSize
+    if alignedGpuStride <= 0 and metalStride <= 0
+      return Ok(true)
+    end
+    if alignedGpuStride > 0 and bound.elementStrideBytes == alignedGpuStride
+      return Ok(true)
+    end
+    if metalStride > 0 and bound.elementStrideBytes == metalStride
+      return Ok(true)
+    end
+    let expectedBytes = if alignedGpuStride > 0
+      alignedGpuStride
+    else
+      metalStride
+    end
+    return Err(StrideMismatch(bindingIndex: reflected.index, expectedBytes: expectedBytes, actualBytes: bound.elementStrideBytes))
+  end
+
+  private function validateSingleBinding(
+    reflected: ReflectedBinding,
+    bound: BoundResource
+  ) returns Result<Bool, DispatchValidationError>
+  do
+    let expectedFamily = bindingKindFamily(reflected.kind)
+    let actualFamily = bindingKindFamily(bound.kind)
+    if expectedFamily != actualFamily
+      return Err(KindMismatch(bindingIndex: reflected.index, expectedKind: reflected.kind, actualKind: bound.kind))
+    end
+    if bound.accessMode != "read" and bound.accessMode != "edit"
+      return Err(AccessModeMismatch(bindingIndex: reflected.index, expectedAccess: reflected.accessMode, actualAccess: bound.accessMode))
+    end
+    if reflected.accessMode == "edit" and (bound.accessMode != "edit" or bound.kind == "storage_read")
+      return Err(AccessModeMismatch(bindingIndex: reflected.index, expectedAccess: reflected.accessMode, actualAccess: bound.accessMode))
+    end
+    return validateBindingStride(reflected, bound)
+  end
+
+  private function validateResourceAliasing(entries: List<ValidatedBinding>) returns Result<Bool, DispatchValidationError>
+  do
+    let entryCount = listLength(entries)
+    for firstIndex in 0..entryCount
+      let first = listGet(entries, firstIndex)
+      if first.reflectedKind != "sampler"
+        for secondIndex in firstIndex + 1..entryCount
+          let second = listGet(entries, secondIndex)
+          if second.reflectedKind != "sampler" and first.bound.resourceHandle == second.bound.resourceHandle
+            let hasWrite = first.reflectedAccess == "edit" or second.reflectedAccess == "edit" or first.bound.accessMode == "edit" or second.bound.accessMode == "edit"
+            if hasWrite
+              return Err(AliasedResourceBinding(
+                resourceHandle: first.bound.resourceHandle,
+                firstBindingIndex: first.bound.bindingIndex,
+                secondBindingIndex: second.bound.bindingIndex,
+              ))
+            end
+          end
+        end
+      end
+    end
+    return Ok(true)
+  end
+
+  function validateTypedDispatch(
+    shader: ReflectedShader,
+    bindings: List<BoundResource>,
+    workgroups: WorkgroupExtent
+  ) returns Result<TypedDispatchSpec, DispatchValidationError>
+    effects [alloc]
+  do
+    if shader.stage != "compute"
+      return Err(NonComputeStage(stage: shader.stage))
+    end
+    let _ = try validateWorkgroupBounds(workgroups)
+    let _ = try validateWorkgroupBounds(shader.workgroup)
+    let _ = try validateDuplicateAndExtraBindings(shader, bindings)
+    var orderedBindings: List<BoundResource> = listNew()
+    var validatedEntries: List<ValidatedBinding> = listNew()
+    for slotIndex in 0..listLength(shader.bindings)
+      let reflected = listGet(shader.bindings, slotIndex)
+      if reflected.kind != "workgroup"
+        let bound = match findBoundResource(bindings, reflected.index)
+          case Some(found)
+            found
+          case None
+            return Err(MissingBinding(bindingIndex: reflected.index, bindingName: reflected.name))
+        end
+        let _ = try validateSingleBinding(reflected, bound)
+        listPush(edit orderedBindings, bound)
+        listPush(edit validatedEntries, ValidatedBinding(reflectedKind: reflected.kind, reflectedAccess: reflected.accessMode, bound: bound))
+      end
+    end
+    let _ = try validateResourceAliasing(validatedEntries)
+    return Ok(TypedDispatchSpec(shader: shader, workgroups: workgroups, bindings: orderedBindings))
+  end
+
+  private function reflectedUsageForBinding(reflected: ReflectedBinding) returns Option<ResourceUsage>
+  do
+    if reflected.kind == "workgroup" or reflected.kind == "sampler"
+      return None
+    end
+    if reflected.kind == "texture_2d" and reflected.accessMode == "read"
+      return Some(ReadSampled)
+    end
+    if reflected.accessMode == "edit"
+      return Some(WriteStorage)
+    end
+    return Some(ReadStorage)
+  end
+
+  function addTypedComputePass(
+    edit builder: RenderGraphBuilder,
+    dispatch: TypedDispatchSpec
+  ) returns Result<Int, GraphError>
+    effects [alloc]
+  do
+    let resourceCount = listLength(builder.resources)
+    var pendingAccesses: List<PassAccess> = listNew()
+    for slotIndex in 0..listLength(dispatch.shader.bindings)
+      let reflected = listGet(dispatch.shader.bindings, slotIndex)
+      match reflectedUsageForBinding(reflected)
+        case None
+        case Some(usage)
+          match findBoundResource(dispatch.bindings, reflected.index)
+            case None
+              return Err(GraphInvalidDescriptor(reason: "typed compute pass missing bound resource for binding " + intToString(reflected.index)))
+            case Some(bound)
+              if bound.resourceHandle < 0 or bound.resourceHandle >= resourceCount
+                return Err(GraphUnknownResource(bound.resourceHandle))
+              end
+              listPush(edit pendingAccesses, PassAccess(resourceId: bound.resourceHandle, usage: usage))
+          end
+      end
+    end
+    let passId = graphAddPass(edit builder, dispatch.shader.name, PassCompute)
+    for accessIndex in 0..listLength(pendingAccesses)
+      let _ = try graphPassUse(edit builder, passId, listGet(pendingAccesses, accessIndex))
+    end
+    return Ok(passId)
+  end
+
+  function dispatchValidationErrorMessage(error: DispatchValidationError) returns String effects [alloc]
+  do
+    return match error
+      case MissingBinding(bindingIndex, bindingName)
+        "missing binding #" + intToString(bindingIndex) + " (" + bindingName + ")"
+      case DuplicateBinding(bindingIndex)
+        "duplicate bound resource for binding #" + intToString(bindingIndex)
+      case UnexpectedBinding(bindingIndex)
+        "unexpected bound resource for undeclared binding #" + intToString(bindingIndex)
+      case AliasedResourceBinding(resourceHandle, firstBindingIndex, secondBindingIndex)
+        "conflicting aliased resource #" + intToString(resourceHandle) + " between bindings #" + intToString(firstBindingIndex) + " and #" + intToString(secondBindingIndex)
+      case AccessModeMismatch(bindingIndex, expectedAccess, actualAccess)
+        "access mode mismatch at binding #" + intToString(bindingIndex) + ": expected " + expectedAccess + ", got " + actualAccess
+      case KindMismatch(bindingIndex, expectedKind, actualKind)
+        "resource kind mismatch at binding #" + intToString(bindingIndex) + ": expected " + expectedKind + ", got " + actualKind
+      case StrideMismatch(bindingIndex, expectedBytes, actualBytes)
+        "element stride mismatch at binding #" + intToString(bindingIndex) + ": expected " + intToString(expectedBytes) + "B, got " + intToString(actualBytes) + "B"
+      case NonComputeStage(stage)
+        "typed compute dispatch requires compute stage, got " + stage
+      case ZeroWorkgroups(_)
+        "workgroup dispatch dimensions must all be positive"
+      case WorkgroupsOutOfRange(_)
+        "workgroup dispatch dimensions exceed UInt32 limit"
+    end
+  end
+end
