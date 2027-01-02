@@ -1,0 +1,338 @@
+namespace spur::gfx::shader_reflection
+  use stdlib::json
+
+  -- Deterministic parser and data model for the `spur-gpu-reflect/1` shader reflection JSON schema.
+
+  record WorkgroupExtent
+    groupsX: Int
+    groupsY: Int
+    groupsZ: Int
+  end
+
+  record ReflectedField
+    name: String
+    std140Offset: Int
+    std430Offset: Int
+    metalOffset: Int
+    size: Int
+    alignment: Int
+    paddingBefore: Int
+  end
+
+  record ReflectedBinding
+    index: Int
+    name: String
+    kind: String
+    accessMode: String
+    elementType: String
+    std140Size: Int
+    std140Align: Int
+    std430Size: Int
+    std430Align: Int
+    metalSize: Int
+    fields: List<ReflectedField>
+  end
+
+  record ReflectedOccupancy
+    sharedMemoryBytes: Int
+    estimatedVgprs: Int
+    warpAlignment: Int
+    warnings: List<String>
+  end
+
+  record ReflectedShader
+    name: String
+    stage: String
+    workgroup: WorkgroupExtent
+    usesBarriers: Bool
+    usesWorkgroupMemory: Bool
+    occupancy: ReflectedOccupancy
+    bindings: List<ReflectedBinding>
+  end
+
+  record ReflectedModule
+    schema: String
+    shaders: List<ReflectedShader>
+  end
+
+  choice ReflectionError
+    InvalidJson(reason: String)
+    UnsupportedSchema(found: String)
+    MalformedShader(reason: String)
+    MalformedBinding(reason: String)
+    MalformedField(reason: String)
+  end
+
+  private function optString(document: JsonDoc, objectId: Int, fieldName: String) returns Option<String> effects [alloc]
+  do
+    return match objectGet(document, objectId, fieldName)
+      case Some(nodeId)
+        asString(document, nodeId)
+      case None
+        None
+    end
+  end
+
+  private function optInt(document: JsonDoc, objectId: Int, fieldName: String) returns Int
+  do
+    return match objectGet(document, objectId, fieldName)
+      case Some(nodeId)
+        unwrapOr(asInt(document, nodeId), -1 as Int64) as Int
+      case None
+        -1
+    end
+  end
+
+  private function requireBool(document: JsonDoc, objectId: Int, fieldName: String) returns Result<Bool, ReflectionError>
+    effects [alloc]
+  do
+    return match objectGet(document, objectId, fieldName)
+      case Some(nodeId)
+        match asBool(document, nodeId)
+          case Some(flag)
+            Ok(flag)
+          case None
+            Err(MalformedShader(reason: "expected boolean field: " + fieldName))
+        end
+      case None
+        Err(MalformedShader(reason: "missing boolean field: " + fieldName))
+    end
+  end
+
+  private function isBindingMetaValid(kind: String, accessMode: String) returns Bool
+  do
+    if accessMode != "read" and accessMode != "edit"
+      return false
+    end
+    if kind == "storage_read" or kind == "uniform" or kind == "sampler"
+      return accessMode == "read"
+    end
+    if kind == "storage_edit"
+      return accessMode == "edit"
+    end
+    return kind == "texture_2d" or kind == "workgroup"
+  end
+
+  private function parseWorkgroupExtent(
+    document: JsonDoc,
+    shaderId: Int,
+    stage: String
+  ) returns Result<WorkgroupExtent, ReflectionError>
+    effects [alloc]
+  do
+    let arrayId = unwrapOr(objectGet(document, shaderId, "workgroup"), -1)
+    if unwrapOr(arrayLen(document, arrayId), -1) != 3
+      return Err(MalformedShader(reason: "shader workgroup must be a 3-element array"))
+    end
+    var axes: List<Int> = listNew()
+    for axisIndex in 0..3
+      let childId = unwrapOr(stdlib::json::arrayGet(document, arrayId, axisIndex), -1)
+      let axisValue = match asInt(document, childId)
+        case Some(wholeValue)
+          wholeValue as Int
+        case None
+          -1
+      end
+      if axisValue < 0 or stage == "compute" and axisValue <= 0
+        return Err(MalformedShader(reason: "invalid workgroup axis size"))
+      end
+      listPush(edit axes, axisValue)
+    end
+    return Ok(WorkgroupExtent(listGet(axes, 0), listGet(axes, 1), listGet(axes, 2)))
+  end
+
+  private function parseReflectedFields(document: JsonDoc, bindingId: Int) returns Result<List<ReflectedField>, ReflectionError>
+    effects [alloc]
+  do
+    var fields: List<ReflectedField> = listNew()
+    let arrayId = match objectGet(document, bindingId, "fields")
+      case Some(nodeId)
+        nodeId
+      case None
+        return Ok(fields)
+    end
+    let fieldCount = unwrapOr(arrayLen(document, arrayId), -1)
+    if fieldCount < 0
+      return Err(MalformedField(reason: "binding fields must be an array"))
+    end
+    for fieldIndex in 0..fieldCount
+      let fieldId = unwrapOr(stdlib::json::arrayGet(document, arrayId, fieldIndex), -1)
+      let fieldName = unwrapOr(optString(document, fieldId, "name"), "")
+      let std140Offset = optInt(document, fieldId, "std140Offset")
+      let std430Offset = optInt(document, fieldId, "std430Offset")
+      let metalOffset = optInt(document, fieldId, "metalOffset")
+      let sizeBytes = optInt(document, fieldId, "size")
+      let alignmentBytes = optInt(document, fieldId, "alignment")
+      let paddingBefore = optInt(document, fieldId, "paddingBefore")
+      if unwrapOr(objectLen(document, fieldId), -1) < 0 or stringLength(fieldName) == 0 or std140Offset < 0 or std430Offset < 0 or metalOffset < 0 or sizeBytes < 0 or alignmentBytes < 0 or paddingBefore < 0
+        return Err(MalformedField(reason: "malformed reflected field entry"))
+      end
+      listPush(edit fields, ReflectedField(fieldName, std140Offset, std430Offset, metalOffset, sizeBytes, alignmentBytes, paddingBefore))
+    end
+    return Ok(fields)
+  end
+
+  private function parseReflectedBinding(document: JsonDoc, bindingId: Int) returns Result<ReflectedBinding, ReflectionError>
+    effects [alloc]
+  do
+    let bindingIndex = optInt(document, bindingId, "index")
+    let bindingName = unwrapOr(optString(document, bindingId, "name"), "")
+    let kind = unwrapOr(optString(document, bindingId, "kind"), "")
+    let accessMode = unwrapOr(optString(document, bindingId, "accessMode"), "")
+    let elementType = match optString(document, bindingId, "elementType")
+      case Some(text)
+        text
+      case None
+        return Err(MalformedBinding(reason: "binding missing elementType"))
+    end
+    let std140Size = optInt(document, bindingId, "std140Size")
+    let std140Align = optInt(document, bindingId, "std140Align")
+    let std430Size = optInt(document, bindingId, "std430Size")
+    let std430Align = optInt(document, bindingId, "std430Align")
+    let metalSize = optInt(document, bindingId, "metalSize")
+    if unwrapOr(objectLen(document, bindingId), -1) < 0 or bindingIndex < 0 or stringLength(bindingName) == 0 or not isBindingMetaValid(kind, accessMode) or std140Size < 0 or std140Align < 0 or std430Size < 0 or std430Align < 0 or metalSize < 0
+      return Err(MalformedBinding(reason: "malformed binding metadata for '" + bindingName + "'"))
+    end
+    let fields = try parseReflectedFields(document, bindingId)
+    return Ok(ReflectedBinding(bindingIndex, bindingName, kind, accessMode, elementType, std140Size, std140Align, std430Size, std430Align, metalSize, fields))
+  end
+
+  private function parseReflectedOccupancy(document: JsonDoc, shaderId: Int) returns Result<ReflectedOccupancy, ReflectionError>
+    effects [alloc]
+  do
+    var warnings: List<String> = listNew()
+    let occupancyId = match objectGet(document, shaderId, "occupancy")
+      case Some(nodeId)
+        nodeId
+      case None
+        return Ok(ReflectedOccupancy(0, 0, 0, warnings))
+    end
+    let sharedMemoryBytes = optInt(document, occupancyId, "sharedMemoryBytes")
+    let estimatedVgprs = optInt(document, occupancyId, "estimatedVgprs")
+    let warpAlignment = optInt(document, occupancyId, "warpAlignment")
+    if unwrapOr(objectLen(document, occupancyId), -1) < 0 or sharedMemoryBytes < 0 or estimatedVgprs < 0 or warpAlignment < 0
+      return Err(MalformedShader(reason: "invalid shader occupancy object"))
+    end
+    match objectGet(document, occupancyId, "warnings")
+      case None
+      case Some(warningsId)
+        let warningCount = unwrapOr(arrayLen(document, warningsId), -1)
+        if warningCount < 0
+          return Err(MalformedShader(reason: "occupancy warnings must be an array"))
+        end
+        for warningIndex in 0..warningCount
+          let itemId = unwrapOr(stdlib::json::arrayGet(document, warningsId, warningIndex), -1)
+          match asString(document, itemId)
+            case Some(text)
+              listPush(edit warnings, text)
+            case None
+              return Err(MalformedShader(reason: "occupancy warning must be a string"))
+          end
+        end
+    end
+    return Ok(ReflectedOccupancy(sharedMemoryBytes, estimatedVgprs, warpAlignment, warnings))
+  end
+
+  private function hasDuplicateBindingIndex(bindings: List<ReflectedBinding>, bindingIndex: Int) returns Bool
+  do
+    for entryIndex in 0..listLength(bindings)
+      if listGet(bindings, entryIndex).index == bindingIndex
+        return true
+      end
+    end
+    return false
+  end
+
+  private function parseReflectedShader(document: JsonDoc, shaderId: Int) returns Result<ReflectedShader, ReflectionError>
+    effects [alloc]
+  do
+    let shaderName = unwrapOr(optString(document, shaderId, "name"), "")
+    let stage = unwrapOr(optString(document, shaderId, "stage"), "")
+    if unwrapOr(objectLen(document, shaderId), -1) < 0 or stringLength(shaderName) == 0 or stage != "compute" and stage != "vertex" and stage != "fragment"
+      return Err(MalformedShader(reason: "invalid shader name or stage: " + stage))
+    end
+    let workgroup = try parseWorkgroupExtent(document, shaderId, stage)
+    let usesBarriers = try requireBool(document, shaderId, "usesBarriers")
+    let usesWorkgroupMemory = try requireBool(document, shaderId, "usesWorkgroupMemory")
+    let occupancy = try parseReflectedOccupancy(document, shaderId)
+    let bindingsArrayId = unwrapOr(objectGet(document, shaderId, "bindings"), -1)
+    let bindingCount = unwrapOr(arrayLen(document, bindingsArrayId), -1)
+    if bindingCount < 0
+      return Err(MalformedBinding(reason: "shader bindings must be an array"))
+    end
+    var bindings: List<ReflectedBinding> = listNew()
+    for slotIndex in 0..bindingCount
+      let bindingId = unwrapOr(stdlib::json::arrayGet(document, bindingsArrayId, slotIndex), -1)
+      let parsedBinding = try parseReflectedBinding(document, bindingId)
+      if hasDuplicateBindingIndex(bindings, parsedBinding.index)
+        return Err(MalformedBinding(reason: "duplicate binding index in shader: " + shaderName))
+      end
+      listPush(edit bindings, parsedBinding)
+    end
+    return Ok(ReflectedShader(shaderName, stage, workgroup, usesBarriers, usesWorkgroupMemory, occupancy, bindings))
+  end
+
+  function parseShaderReflectionJson(jsonText: String) returns Result<ReflectedModule, ReflectionError> effects [alloc]
+  do
+    let document = match parse(jsonText)
+      case Ok(parsed)
+        parsed
+      case Err(_)
+        return Err(InvalidJson(reason: "failed to parse shader reflection JSON"))
+    end
+    let rootId = root(document)
+    if unwrapOr(objectLen(document, rootId), -1) < 0
+      return Err(InvalidJson(reason: "shader reflection root must be a JSON object"))
+    end
+    let schema = unwrapOr(optString(document, rootId, "schema"), "<missing>")
+    if schema != "spur-gpu-reflect/1"
+      return Err(UnsupportedSchema(found: schema))
+    end
+    let shadersArrayId = unwrapOr(objectGet(document, rootId, "shaders"), -1)
+    let shaderCount = unwrapOr(arrayLen(document, shadersArrayId), -1)
+    if shaderCount < 0
+      return Err(MalformedShader(reason: "reflection module shaders must be an array"))
+    end
+    var shaders: List<ReflectedShader> = listNew()
+    for shaderIndex in 0..shaderCount
+      let shaderId = unwrapOr(stdlib::json::arrayGet(document, shadersArrayId, shaderIndex), -1)
+      listPush(edit shaders, try parseReflectedShader(document, shaderId))
+    end
+    return Ok(ReflectedModule(schema: schema, shaders: shaders))
+  end
+
+  function findReflectedShader(module: ReflectedModule, shaderName: String) returns Option<ReflectedShader>
+  do
+    for shaderIndex in 0..listLength(module.shaders)
+      let candidate = listGet(module.shaders, shaderIndex)
+      if candidate.name == shaderName
+        return Some(candidate)
+      end
+    end
+    return None
+  end
+
+  function computeWorkgroupCount(totalItems: Int, groupAxis: Int) returns Int
+  do
+    if totalItems <= 0 or groupAxis <= 0
+      return 0
+    end
+    return (totalItems + groupAxis - 1) / groupAxis
+  end
+
+  function reflectionErrorMessage(error: ReflectionError) returns String effects [alloc]
+  do
+    return match error
+      case InvalidJson(reason)
+        "invalid reflection JSON: " + reason
+      case UnsupportedSchema(found)
+        "unsupported reflection schema: " + found
+      case MalformedShader(reason)
+        "malformed reflected shader: " + reason
+      case MalformedBinding(reason)
+        "malformed reflected binding: " + reason
+      case MalformedField(reason)
+        "malformed reflected field: " + reason
+    end
+  end
+end

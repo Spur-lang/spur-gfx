@@ -1,0 +1,204 @@
+namespace spur::platform::metal_typed_dispatch
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  use spur::gfx::graph_executor
+
+  -- Pure-SPUR Metal 3 typed compute command list planner from CompiledRenderGraph + TypedDispatchSpec.
+
+  choice MetalBarrierScope
+    MetalBarrierBuffers
+    MetalBarrierTextures
+    MetalBarrierRenderTargets
+  end
+
+  record MetalMemoryBarrierCommand
+    resourceId: Int
+    resourceName: String
+    selector: String
+    scope: MetalBarrierScope
+    scopeBits: UInt64
+    barrierKind: BarrierKind
+  end
+
+  record MetalSetBufferCommand
+    selector: String
+    bindingIndex: Int
+    bindingName: String
+    resourceHandle: Int
+    gpuBufferHandle: UInt64
+    byteOffset: UInt64
+    elementStrideBytes: Int
+    isWritable: Bool
+  end
+
+  record MetalThreadgroupGrid
+    groupsX: UInt64
+    groupsY: UInt64
+    groupsZ: UInt64
+  end
+
+  record MetalDispatchPassCommand
+    passId: Int
+    shaderName: String
+    barriers: List<MetalMemoryBarrierCommand>
+    bufferBindings: List<MetalSetBufferCommand>
+    dispatchSelector: String
+    threadgroupsPerGrid: MetalThreadgroupGrid
+    threadsPerThreadgroup: MetalThreadgroupGrid
+    threadgroupMemoryBytes: Int
+  end
+
+  record MetalDispatchCommandList
+    passes: List<MetalDispatchPassCommand>
+    totalBarriers: Int
+    totalDispatches: Int
+  end
+
+  private function metalBarrierScopeForUsage(usage: ResourceUsage) returns MetalBarrierScope
+  do
+    return match usage
+      case ReadStorage
+        MetalBarrierBuffers
+      case WriteStorage
+        MetalBarrierBuffers
+      case WriteColor
+        MetalBarrierRenderTargets
+      case WriteDepth
+        MetalBarrierRenderTargets
+      else
+        MetalBarrierTextures
+    end
+  end
+
+  private function metalBarrierScopeBits(scope: MetalBarrierScope) returns UInt64
+  do
+    return match scope
+      case MetalBarrierBuffers
+        1 as UInt64
+      case MetalBarrierTextures
+        2 as UInt64
+      case MetalBarrierRenderTargets
+        4 as UInt64
+    end
+  end
+
+  private function metalBindingSelector(kind: String) returns String
+  do
+    if kind == "texture_2d"
+      return "setTexture:atIndex:"
+    end
+    if kind == "sampler"
+      return "setSamplerState:atIndex:"
+    end
+    return "setBuffer:offset:atIndex:"
+  end
+
+  private function metalPlanBarrier(barrier: GraphBarrier) returns MetalMemoryBarrierCommand
+  do
+    let scope = metalBarrierScopeForUsage(barrier.targetUsage)
+    return MetalMemoryBarrierCommand(
+      resourceId: barrier.resourceId,
+      resourceName: barrier.resourceName,
+      selector: "memoryBarrierWithScope:",
+      scope: scope,
+      scopeBits: metalBarrierScopeBits(scope),
+      barrierKind: barrier.kind,
+    )
+  end
+
+  private function metalPlanBinding(
+    reflected: ReflectedBinding,
+    bound: BoundResource,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns MetalSetBufferCommand
+  do
+    let resolved = resolveGpuResourceBinding(gpuHandles, bound.resourceHandle)
+    return MetalSetBufferCommand(
+      selector: metalBindingSelector(reflected.kind),
+      bindingIndex: reflected.index,
+      bindingName: reflected.name,
+      resourceHandle: bound.resourceHandle,
+      gpuBufferHandle: resolved.gpuHandle,
+      byteOffset: resolved.byteOffset,
+      elementStrideBytes: bound.elementStrideBytes,
+      isWritable: reflected.accessMode == "edit",
+    )
+  end
+
+  private function findBoundForSlot(bindings: List<BoundResource>, bindingIndex: Int) returns Option<BoundResource>
+  do
+    for entryIndex in 0..listLength(bindings)
+      let candidate = listGet(bindings, entryIndex)
+      if candidate.bindingIndex == bindingIndex
+        return Some(candidate)
+      end
+    end
+    return None
+  end
+
+  function metalPlanSinglePass(
+    pass: PlannedComputePass,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns MetalDispatchPassCommand
+    effects [alloc]
+  do
+    var barriers: List<MetalMemoryBarrierCommand> = listNew()
+    for barrierIndex in 0..listLength(pass.precedingBarriers)
+      listPush(edit barriers, metalPlanBarrier(listGet(pass.precedingBarriers, barrierIndex)))
+    end
+    var bufferBindings: List<MetalSetBufferCommand> = listNew()
+    for slotIndex in 0..listLength(pass.spec.shader.bindings)
+      let reflected = listGet(pass.spec.shader.bindings, slotIndex)
+      if reflected.kind != "workgroup"
+        match findBoundForSlot(pass.spec.bindings, reflected.index)
+          case Some(bound)
+            listPush(edit bufferBindings, metalPlanBinding(reflected, bound, gpuHandles))
+          case None
+        end
+      end
+    end
+    let grid = MetalThreadgroupGrid(pass.spec.workgroups.groupsX as UInt64, pass.spec.workgroups.groupsY as UInt64, pass.spec.workgroups.groupsZ as UInt64)
+    let threads = MetalThreadgroupGrid(pass.spec.shader.workgroup.groupsX as UInt64, pass.spec.shader.workgroup.groupsY as UInt64, pass.spec.shader.workgroup.groupsZ as UInt64)
+    return MetalDispatchPassCommand(
+      passId: pass.passId,
+      shaderName: pass.spec.shader.name,
+      barriers: barriers,
+      bufferBindings: bufferBindings,
+      dispatchSelector: "dispatchThreadgroups:threadsPerThreadgroup:",
+      threadgroupsPerGrid: grid,
+      threadsPerThreadgroup: threads,
+      threadgroupMemoryBytes: pass.spec.shader.occupancy.sharedMemoryBytes,
+    )
+  end
+
+  function metalPlanFromExecution(
+    plan: ExecutionPlan,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns MetalDispatchCommandList
+    effects [alloc]
+  do
+    var plannedPasses: List<MetalDispatchPassCommand> = listNew()
+    for passIndex in 0..listLength(plan.passes)
+      listPush(edit plannedPasses, metalPlanSinglePass(listGet(plan.passes, passIndex), gpuHandles))
+    end
+    return MetalDispatchCommandList(
+      passes: plannedPasses,
+      totalBarriers: plan.totalBarriers,
+      totalDispatches: listLength(plannedPasses),
+    )
+  end
+
+  function metalPlanTypedDispatch(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns Result<MetalDispatchCommandList, ExecutionPlanError>
+    effects [alloc]
+  do
+    return Ok(metalPlanFromExecution(try buildExecutionPlan(compiled, registered), gpuHandles))
+  end
+end

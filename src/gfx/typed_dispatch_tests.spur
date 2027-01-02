@@ -1,0 +1,254 @@
+namespace spur::gfx::typed_dispatch_tests
+  use stdlib::fs
+
+  use spur::gfx::render_graph
+
+  use spur::gfx::shader_reflection
+
+  use spur::gfx::typed_dispatch
+
+  use spur::gfx::graph_executor
+
+  use spur::platform::metal_typed_dispatch
+
+  use spur::platform::vulkan_typed_dispatch
+
+  use spur::platform::vulkan_constants
+
+  -- End-to-end tests for Batch F E7: spur-gpu-reflect/1 parsing, typed compute dispatch validation,
+  -- automatic RenderGraph RAW barrier synthesis, Metal/Vulkan dispatch planning, and hot-reload epoch.
+
+  private function twoPassReflectionJson() returns String effects [alloc]
+  do
+    let passOne = "{\"name\":\"simulate_particles\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":24,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[{\"name\":\"position\",\"std140Offset\":0,\"std430Offset\":0,\"metalOffset\":0,\"size\":16,\"alignment\":16,\"paddingBefore\":0},{\"name\":\"velocity\",\"std140Offset\":16,\"std430Offset\":16,\"metalOffset\":16,\"size\":16,\"alignment\":16,\"paddingBefore\":0}]},{\"index\":1,\"name\":\"simParams\",\"kind\":\"uniform\",\"accessMode\":\"read\",\"elementType\":\"SimParams\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
+    let passTwo = "{\"name\":\"bin_particles\",\"stage\":\"compute\",\"workgroup\":[128,1,1],\"usesBarriers\":true,\"usesWorkgroupMemory\":true,\"occupancy\":{\"sharedMemoryBytes\":2048,\"estimatedVgprs\":36,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_read\",\"accessMode\":\"read\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[]},{\"index\":1,\"name\":\"bins\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"BinCell\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
+    let vertexShader = "{\"name\":\"draw_particles_vs\",\"stage\":\"vertex\",\"workgroup\":[1,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":16,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[]}"
+    return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + passOne + "," + passTwo + "," + vertexShader + "]}"
+  end
+
+  private function parseTwoPassModule() returns ReflectedModule effects [alloc]
+  do
+    return match parseShaderReflectionJson(twoPassReflectionJson())
+      case Ok(parsed)
+        parsed
+      case Err(_)
+        assert(false)
+        ReflectedModule("", listNew())
+    end
+  end
+
+  private function mustFindShader(module: ReflectedModule, shaderName: String) returns ReflectedShader effects [alloc]
+  do
+    return match findReflectedShader(module, shaderName)
+      case Some(found)
+        found
+      case None
+        assert(false)
+        ReflectedShader("", "", WorkgroupExtent(0, 0, 0), false, false, ReflectedOccupancy(0, 0, 0, listNew()), listNew())
+    end
+  end
+
+  private function mustAddResource(edit builder: RenderGraphBuilder, descriptor: GraphResourceDescriptor) returns Int
+    effects [alloc]
+  do
+    return match graphAddResource(edit builder, descriptor)
+      case Ok(identifier)
+        identifier
+      case Err(_)
+        assert(false)
+        -1
+    end
+  end
+
+  private function mustWriteEpoch(path: String, text: String) effects [alloc, fs]
+  do
+    match writeTextAtomic(path, text)
+      case Ok(_)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  private function assertOkPass(outcome: Result<Int, GraphError>)
+  do
+    match outcome
+      case Ok(_)
+      case Err(_)
+        assert(false)
+    end
+  end
+
+  private function mustDispatch(
+    shader: ReflectedShader,
+    bindings: List<BoundResource>,
+    workgroups: WorkgroupExtent
+  ) returns TypedDispatchSpec
+    effects [alloc]
+  do
+    return match validateTypedDispatch(shader, bindings, workgroups)
+      case Ok(spec)
+        spec
+      case Err(_)
+        assert(false)
+        TypedDispatchSpec(shader, workgroups, listNew())
+    end
+  end
+
+  test "parseShaderReflectionJson parses canonical spur-gpu-reflect/1 and rejects invalid schema or bindings" effects [alloc]
+  do
+    let module = parseTwoPassModule()
+    let passOne = mustFindShader(module, "simulate_particles")
+    let passTwo = mustFindShader(module, "bin_particles")
+    assert(module.schema == "spur-gpu-reflect/1" and listLength(module.shaders) == 3)
+    assert(passOne.stage == "compute" and passOne.workgroup.groupsX == 64)
+    assert(listLength(listGet(passOne.bindings, 0).fields) == 2 and listGet(listGet(passOne.bindings, 0).fields, 1).std430Offset == 16)
+    assert(passTwo.usesBarriers and passTwo.usesWorkgroupMemory and passTwo.occupancy.sharedMemoryBytes == 2048)
+    assert(computeWorkgroupCount(1000, passOne.workgroup.groupsX) == 16 and computeWorkgroupCount(64, 64) == 1)
+    assert(computeWorkgroupCount(65, 64) == 2 and computeWorkgroupCount(0, 64) == 0)
+
+    assert(match parseShaderReflectionJson("{\"schema\":\"spur-gpu-reflect/99\",\"shaders\":[]}")
+      case Err(UnsupportedSchema(found))
+        found == "spur-gpu-reflect/99"
+      else
+        false
+    end)
+    let badBinding = "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[{\"name\":\"broken\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"bindings\":[{\"index\":0,\"name\":\"buf\",\"kind\":\"invalid_kind\",\"accessMode\":\"read\",\"elementType\":\"F32\",\"std140Size\":4,\"std140Align\":4,\"std430Size\":4,\"std430Align\":4,\"metalSize\":4}]}]}"
+    assert(match parseShaderReflectionJson(badBinding)
+      case Err(MalformedBinding(_))
+        true
+      else
+        false
+    end)
+  end
+
+  test "validateTypedDispatch accepts valid bindings and rejects access, kind, stride, missing, stage, and workgroup errors" effects [alloc]
+  do
+    let module = parseTwoPassModule()
+    let passOne = mustFindShader(module, "simulate_particles")
+    let vertexShader = mustFindShader(module, "draw_particles_vs")
+    let groups = WorkgroupExtent(16, 1, 1)
+    let uniformBinding = BoundResource(1, 0, "uniform", "read", 16)
+    let validBindings: List<BoundResource> = [BoundResource(0, 1, "storage_edit", "edit", 32), uniformBinding]
+    assert(match validateTypedDispatch(passOne, validBindings, groups)
+      case Ok(spec)
+        listLength(spec.bindings) == 2 and spec.workgroups.groupsX == 16
+      case Err(_)
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_read", "read", 32), uniformBinding], groups)
+      case Err(AccessModeMismatch(bindingIndex, expectedAccess, actualAccess))
+        bindingIndex == 0 and expectedAccess == "edit" and actualAccess == "read"
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "uniform", "edit", 32), uniformBinding], groups)
+      case Err(KindMismatch(bindingIndex, _, _))
+        bindingIndex == 0
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 24), uniformBinding], groups)
+      case Err(StrideMismatch(bindingIndex, expectedBytes, actualBytes))
+        bindingIndex == 0 and expectedBytes == 32 and actualBytes == 24
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, [BoundResource(0, 1, "storage_edit", "edit", 32)], groups)
+      case Err(MissingBinding(bindingIndex, bindingName))
+        bindingIndex == 1 and bindingName == "simParams"
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(vertexShader, listNew(), groups)
+      case Err(NonComputeStage(stage))
+        stage == "vertex"
+      else
+        false
+    end)
+    assert(match validateTypedDispatch(passOne, validBindings, WorkgroupExtent(0, 1, 1))
+      case Err(ZeroWorkgroups(_))
+        true
+      else
+        false
+    end)
+  end
+
+  test "addTypedComputePass auto-synthesizes RAW barrier and plans Metal and Vulkan dispatch commands" effects [alloc]
+  do
+    let module = parseTwoPassModule()
+    let simShader = mustFindShader(module, "simulate_particles")
+    let binShader = mustFindShader(module, "bin_particles")
+    var builder = graphBuilderNew()
+    let paramsId = mustAddResource(edit builder, graphExternalBuffer("simParams", 16))
+    let particlesId = mustAddResource(edit builder, graphTransientBuffer("particles", 32768, 256))
+    let binsId = mustAddResource(edit builder, graphExternalBuffer("bins", 4096))
+
+    let simSpec = mustDispatch(simShader, [BoundResource(0, particlesId, "storage_edit", "edit", 32), BoundResource(1, paramsId, "uniform", "read", 16)], WorkgroupExtent(computeWorkgroupCount(1024, simShader.workgroup.groupsX), 1, 1))
+    let binSpec = mustDispatch(binShader, [BoundResource(0, particlesId, "storage_read", "read", 32), BoundResource(1, binsId, "storage_edit", "edit", 16)], WorkgroupExtent(computeWorkgroupCount(1024, binShader.workgroup.groupsX), 1, 1))
+
+    var registered: List<RegisteredTypedPass> = listNew()
+    assertOkPass(addRegisteredTypedPass(edit builder, edit registered, binSpec))
+    assertOkPass(addRegisteredTypedPass(edit builder, edit registered, simSpec))
+    let compiled = match graphCompile(builder)
+      case Ok(graph)
+        graph
+      case Err(_)
+        assert(false)
+        return
+    end
+    assert(listLength(compiled.orderedPassNames) == 2 and listGet(compiled.orderedPassNames, 0) == "simulate_particles" and listGet(compiled.orderedPassNames, 1) == "bin_particles")
+    assert(listLength(compiled.barriers) == 1 and listGet(compiled.barriers, 0).resourceName == "particles" and listGet(compiled.barriers, 0).beforePassIndex == 1)
+    assert(graphBarrierKindEquals(listGet(compiled.barriers, 0).kind, BarrierReadAfterWrite))
+
+    let gpuHandles: List<GpuResourceBinding> = [GpuResourceBinding(paramsId, 4096 as UInt64, 0 as UInt64, 16 as UInt64), GpuResourceBinding(particlesId, 8192 as UInt64, 0 as UInt64, 32768 as UInt64), GpuResourceBinding(binsId, 12288 as UInt64, 0 as UInt64, 4096 as UInt64)]
+    let metalPlan = match metalPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        return
+    end
+    let metalZero = listGet(metalPlan.passes, 0)
+    let metalOne = listGet(metalPlan.passes, 1)
+    assert(metalPlan.totalDispatches == 2 and metalPlan.totalBarriers == 1 and listLength(metalZero.barriers) == 0)
+    assert(metalZero.threadgroupsPerGrid.groupsX == 16 as UInt64 and metalZero.threadsPerThreadgroup.groupsX == 64 as UInt64)
+    assert(listGet(metalZero.bufferBindings, 0).selector == "setBuffer:offset:atIndex:" and listGet(metalZero.bufferBindings, 0).gpuBufferHandle == 8192 as UInt64 and listGet(metalZero.bufferBindings, 0).isWritable)
+    assert(listLength(metalOne.barriers) == 1 and listGet(metalOne.barriers, 0).selector == "memoryBarrierWithScope:" and listGet(metalOne.barriers, 0).scopeBits == 1 as UInt64)
+    assert(metalOne.threadgroupsPerGrid.groupsX == 8 as UInt64 and metalOne.threadsPerThreadgroup.groupsX == 128 as UInt64 and metalOne.threadgroupMemoryBytes == 2048)
+
+    let vulkanPlan = match vulkanPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        return
+    end
+    let vkZero = listGet(vulkanPlan.passes, 0)
+    let vkOne = listGet(vulkanPlan.passes, 1)
+    let vkBarrier = listGet(vkOne.barriers, 0)
+    assert(vulkanPlan.totalDispatches == 2 and vulkanPlan.totalBarriers == 1 and vkZero.dispatchCommand == "vkCmdDispatch")
+    assert(vkZero.groupCountX == 16 as UInt32 and vkZero.localSizeX == 64 as UInt32)
+    assert(listGet(vkZero.descriptorBindings, 0).descriptorType == vkDescriptorTypeStorageBuffer() and listGet(vkZero.descriptorBindings, 1).descriptorType == vkDescriptorTypeUniformBuffer())
+    assert(listLength(vkOne.barriers) == 1 and vkBarrier.commandName == "vkCmdPipelineBarrier2" and vkBarrier.gpuBufferHandle == 8192 as UInt64)
+    assert(vkBarrier.srcAccessMask == 64 as UInt64 and vkBarrier.dstAccessMask == vkAccess2ShaderReadBit())
+    assert(vkOne.groupCountX == 8 as UInt32 and vkOne.localSizeX == 128 as UInt32)
+  end
+
+  test "checkShaderReloadEpoch detects missing file, initial epoch, steady state, and rebuild increments" effects [alloc, fs]
+  do
+    let epochPath = unwrapOr(tempDir(), "/tmp") + "/spur_gfx_typed_dispatch_epoch_test.txt"
+    ignoreResult(removeFile(epochPath))
+    let missingStatus = checkShaderReloadEpoch(epochPath, 0)
+    assert(not missingStatus.changed and not missingStatus.epochAvailable and missingStatus.currentEpoch == 0)
+    mustWriteEpoch(epochPath, "1\n")
+    let firstRebuild = checkShaderReloadEpoch(epochPath, 0)
+    assert(firstRebuild.changed and firstRebuild.epochAvailable and firstRebuild.currentEpoch == 1)
+    let steadyState = checkShaderReloadEpoch(epochPath, 1)
+    assert(not steadyState.changed and steadyState.epochAvailable and steadyState.currentEpoch == 1)
+    mustWriteEpoch(epochPath, "2\n")
+    let secondRebuild = checkShaderReloadEpoch(epochPath, 1)
+    assert(secondRebuild.changed and secondRebuild.currentEpoch == 2)
+    assertEq(defaultShaderEpochPath("/demo"), "/demo/.spur-dev/shaders/epoch.txt")
+    ignoreResult(removeFile(epochPath))
+  end
+end
