@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_offscreen
+namespace spur::platform::vulkan_offscreen
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants

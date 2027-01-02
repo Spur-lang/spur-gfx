@@ -1,4 +1,4 @@
-namespace spur.gfx.cull_gpu_tests
+namespace spur::gfx::cull_gpu_tests
   use spur::gfx::types
 
   use spur::gfx::camera3d

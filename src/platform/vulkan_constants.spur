@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_constants
+namespace spur::platform::vulkan_constants
   -- Vulkan 1.3 structure types, formats, usage flags, memory properties, layouts, and stages.
 
   record VkStructureTypes

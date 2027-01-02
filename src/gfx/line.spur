@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   private record ClippedLine
     visible: Bool
     x0: Int

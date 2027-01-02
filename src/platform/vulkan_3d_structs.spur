@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_3d_structs
+namespace spur::platform::vulkan_3d_structs
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants

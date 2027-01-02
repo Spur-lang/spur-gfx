@@ -1,4 +1,4 @@
-namespace spur.gfx.mesh3d
+namespace spur::gfx::mesh3d
   use spur::gfx::types
 
   use spur::gfx::meshlet

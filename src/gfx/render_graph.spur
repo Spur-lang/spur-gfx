@@ -1,4 +1,4 @@
-namespace spur.gfx.render_graph
+namespace spur::gfx::render_graph
   -- Declarative GPU Render Graph types, builder API, and resource usage / layout descriptors.
   choice GraphResourceKind
     GraphTexture

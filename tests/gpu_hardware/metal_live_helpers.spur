@@ -1,4 +1,4 @@
-namespace tests.gpu_hardware.metal_live_parity
+namespace tests::gpu_hardware::metal_live_parity
   use spur::platform::objc
 
   use spur::platform::metal_core

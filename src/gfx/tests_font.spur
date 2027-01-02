@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   function countPixels3x5(mask: Int32) returns Int32
   do
     var n: Int32 = 0

@@ -1,4 +1,4 @@
-namespace tests.gpu_hardware.metal_parity_runner
+namespace tests::gpu_hardware::metal_parity_runner
   use tests::gpu_hardware::support
 
   record BlockMarkerPair

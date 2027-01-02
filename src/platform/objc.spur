@@ -1,4 +1,4 @@
-namespace spur.platform.objc
+namespace spur::platform::objc
   -- Pure-SPUR Objective-C runtime and Apple CoreGraphics / Metal ABI layer.
   -- Every Darwin call is gated with `target(native)` + `targetOs() == "darwin" or targetOs() == "ios"`
   -- so non-Apple targets prune Darwin externs before MIR/LLVM.
@@ -138,7 +138,9 @@ namespace spur.platform.objc
           let address = unsafe do
             memoryAsRawPtr(storage)
           end
-          let handle = spur::platform::objc_runtime::objc_getClass(address)
+          let handle = unsafe do
+            spur::platform::objc_runtime::objc_getClass(address)
+          end
           memoryFree(take storage)
           return handle
       end
@@ -158,7 +160,9 @@ namespace spur.platform.objc
           let address = unsafe do
             memoryAsRawPtr(storage)
           end
-          let handle = spur::platform::objc_runtime::sel_registerName(address)
+          let handle = unsafe do
+            spur::platform::objc_runtime::sel_registerName(address)
+          end
           memoryFree(take storage)
           return handle
       end
@@ -183,7 +187,9 @@ namespace spur.platform.objc
           let address = unsafe do
             memoryAsRawPtr(storage)
           end
-          let handle = spur::platform::objc_handle1::objc_msgSend(stringClass, factorySelector, address)
+          let handle = unsafe do
+            spur::platform::objc_handle1::objc_msgSend(stringClass, factorySelector, address)
+          end
           memoryFree(take storage)
           return handle
       end
@@ -199,7 +205,10 @@ namespace spur.platform.objc
       if stringHandle == 0
         return ""
       end
-      let rawAddress = spur::platform::objc_handle0::objc_msgSend(stringHandle, objcSelector("UTF8String"))
+      let utf8Selector = objcSelector("UTF8String")
+      let rawAddress = unsafe do
+        spur::platform::objc_handle0::objc_msgSend(stringHandle, utf8Selector)
+      end
       if rawAddress == 0
         return ""
       end
@@ -231,7 +240,10 @@ namespace spur.platform.objc
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
       if handle != 0
-        spur::platform::objc_void0::objc_msgSend(handle, objcSelector("release"))
+        let releaseSelector = objcSelector("release")
+        unsafe do
+          spur::platform::objc_void0::objc_msgSend(handle, releaseSelector)
+        end
       end
     end
   end
@@ -242,7 +254,10 @@ namespace spur.platform.objc
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
       if handle != 0
-        return spur::platform::objc_handle0::objc_msgSend(handle, objcSelector("retain"))
+        let retainSelector = objcSelector("retain")
+        return unsafe do
+          spur::platform::objc_handle0::objc_msgSend(handle, retainSelector)
+        end
       end
     end
     return 0
@@ -253,7 +268,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_runtime::objc_autoreleasePoolPush()
+      return unsafe do
+        spur::platform::objc_runtime::objc_autoreleasePoolPush()
+      end
     end
     return 0
   end
@@ -264,7 +281,9 @@ namespace spur.platform.objc
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
       if pool != 0
-        spur::platform::objc_runtime::objc_autoreleasePoolPop(pool)
+        unsafe do
+          spur::platform::objc_runtime::objc_autoreleasePoolPop(pool)
+        end
       end
     end
   end
@@ -274,7 +293,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_runtime::MTLCreateSystemDefaultDevice()
+      return unsafe do
+        spur::platform::objc_runtime::MTLCreateSystemDefaultDevice()
+      end
     end
     return 0
   end
@@ -284,7 +305,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_handle0::objc_msgSend(target.receiver, target.selector)
+      return unsafe do
+        spur::platform::objc_handle0::objc_msgSend(target.receiver, target.selector)
+      end
     end
     return 0
   end
@@ -294,7 +317,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_handle1::objc_msgSend(target.receiver, target.selector, argument)
+      return unsafe do
+        spur::platform::objc_handle1::objc_msgSend(target.receiver, target.selector, argument)
+      end
     end
     return 0
   end
@@ -304,7 +329,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_handle2::objc_msgSend(target.receiver, target.selector, first, second)
+      return unsafe do
+        spur::platform::objc_handle2::objc_msgSend(target.receiver, target.selector, first, second)
+      end
     end
     return 0
   end
@@ -314,7 +341,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_handle3::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third)
+      return unsafe do
+        spur::platform::objc_handle3::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third)
+      end
     end
     return 0
   end
@@ -324,7 +353,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void0::objc_msgSend(target.receiver, target.selector)
+      unsafe do
+        spur::platform::objc_void0::objc_msgSend(target.receiver, target.selector)
+      end
     end
   end
 
@@ -333,7 +364,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void1::objc_msgSend(target.receiver, target.selector, argument)
+      unsafe do
+        spur::platform::objc_void1::objc_msgSend(target.receiver, target.selector, argument)
+      end
     end
   end
 
@@ -342,7 +375,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void2::objc_msgSend(target.receiver, target.selector, first, second)
+      unsafe do
+        spur::platform::objc_void2::objc_msgSend(target.receiver, target.selector, first, second)
+      end
     end
   end
 
@@ -351,7 +386,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void3::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third)
+      unsafe do
+        spur::platform::objc_void3::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third)
+      end
     end
   end
 
@@ -360,7 +397,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void4::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth)
+      unsafe do
+        spur::platform::objc_void4::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth)
+      end
     end
   end
 end

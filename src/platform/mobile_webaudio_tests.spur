@@ -1,4 +1,4 @@
-namespace spur.platform.mobile_webaudio_tests
+namespace spur::platform::mobile_webaudio_tests
   use spur::platform::objc
 
   use spur::platform::metal_core

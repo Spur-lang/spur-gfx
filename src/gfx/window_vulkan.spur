@@ -1,4 +1,4 @@
-namespace spur.gfx.window
+namespace spur::gfx::window
   use spur::gfx::types
 
   use spur::gfx::draw2d

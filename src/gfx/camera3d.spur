@@ -1,4 +1,4 @@
-namespace spur.gfx.camera3d
+namespace spur::gfx::camera3d
   use stdlib::math::linalg
 
   -- Zero-allocation 3D OrbitCamera and FirstPersonCamera with standard and Reversed-Z projections.

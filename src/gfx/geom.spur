@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   record Point2
     x: Int32
     y: Int32

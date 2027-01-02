@@ -1,4 +1,4 @@
-namespace spur.gfx.ttf
+namespace spur::gfx::ttf
   use spur::gfx::font
 
   -- Pure-SPUR SFNT / TrueType (.ttf) binary parser for SFNT directory, head, maxp, hhea, hmtx, and cmap (4 & 12).

@@ -1,9 +1,9 @@
-namespace spur.platform.web_audio
+namespace spur::platform::web_audio
   -- Pure-SPUR browser WebAudio playback bridge (WASM host imports + non-WASM stubs).
 
-  extern function spur_audio_open(sampleRate: Int32, channels: Int32) returns Int effects [ffi]
+  extern unsafe function spur_audio_open(sampleRate: Int32, channels: Int32) returns Int effects [ffi]
 
-  extern function spur_audio_play_pcm16(
+  extern unsafe function spur_audio_play_pcm16(
     handle: Int,
     samplesAddress: Int,
     sampleCount: Int32,
@@ -12,7 +12,7 @@ namespace spur.platform.web_audio
   ) returns Int
     effects [ffi]
 
-  extern function spur_audio_close(handle: Int) returns Int effects [ffi]
+  extern unsafe function spur_audio_close(handle: Int) returns Int effects [ffi]
 
   record WebAudioStream
     handle: Int
@@ -50,7 +50,9 @@ namespace spur.platform.web_audio
     if sampleRate <= 0 or channels <= 0
       return Err("WebAudio requires positive sample rate and channel count")
     end
-    let handle = spur_audio_open(sampleRate, channels)
+    let handle = unsafe do
+      spur_audio_open(sampleRate, channels)
+    end
     if handle <= 0
       return Err("WebAudio failed to open AudioContext")
     end
@@ -70,7 +72,9 @@ namespace spur.platform.web_audio
     if frame.samplesAddress <= 0 or frame.sampleCount <= 0 or frame.sampleRate <= 0 or frame.channels <= 0
       return Err("WebAudio PCM16 playback requires valid buffer and format")
     end
-    let status = spur_audio_play_pcm16(stream.handle, frame.samplesAddress, frame.sampleCount, frame.sampleRate, frame.channels)
+    let status = unsafe do
+      spur_audio_play_pcm16(stream.handle, frame.samplesAddress, frame.sampleCount, frame.sampleRate, frame.channels)
+    end
     if status != 0
       return Err("WebAudio PCM16 playback failed")
     end
@@ -103,7 +107,9 @@ namespace spur.platform.web_audio
         let address = unsafe do
           memoryAsRawPtr(ownedStorage)
         end
-        let status = spur_audio_play_pcm16(stream.handle, address as Int, sampleCount as Int32, stream.sampleRate, stream.channels)
+        let status = unsafe do
+          spur_audio_play_pcm16(stream.handle, address as Int, sampleCount as Int32, stream.sampleRate, stream.channels)
+        end
         memoryFree(take ownedStorage)
         if status != 0
           return Err("WebAudio PCM16 playback failed")
@@ -121,7 +127,9 @@ namespace spur.platform.web_audio
     if not stream.isOpen or stream.handle <= 0
       return Err("WebAudio stream is not open")
     end
-    let status = spur_audio_close(stream.handle)
+    let status = unsafe do
+      spur_audio_close(stream.handle)
+    end
     stream.isOpen = false
     stream.handle = 0
     if status != 0

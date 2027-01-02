@@ -1,4 +1,4 @@
-namespace spur.gfx.ttf
+namespace spur::gfx::ttf
   -- Pure-SPUR quadratic Bezier contour flattening and 4x4 supersampled / SDF edge rasterization.
 
   record TtfRasterEdge

@@ -1,4 +1,4 @@
-namespace spur.gfx.png
+namespace spur::gfx::png
   -- Pure-SPUR PNG types, scanline filtering/unfiltering, Adam7 geometry, and RGBA8 expansion.
 
   record PngImage

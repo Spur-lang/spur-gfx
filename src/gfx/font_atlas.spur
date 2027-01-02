@@ -1,4 +1,4 @@
-namespace spur.gfx.font
+namespace spur::gfx::font
   -- Pure-SPUR RGBA8 font atlas types, crisp vector-stroke SDF default ASCII atlas, and text metrics.
 
   record FontGlyphMetric

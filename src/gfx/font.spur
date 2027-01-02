@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   function foldUpperAscii(ascii: Int32) returns Int32
   do
     if ascii >= 97 and ascii <= 122

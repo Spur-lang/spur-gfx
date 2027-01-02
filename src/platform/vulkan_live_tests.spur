@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_live_tests
+namespace spur::platform::vulkan_live_tests
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_abi

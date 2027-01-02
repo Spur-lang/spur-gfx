@@ -1,4 +1,4 @@
-namespace spur.gfx.mesh3d
+namespace spur::gfx::mesh3d
   use stdlib::math::linalg
 
   -- Procedural 3D primitive mesh generators (CCW outward winding, unit normals, valid UVs).

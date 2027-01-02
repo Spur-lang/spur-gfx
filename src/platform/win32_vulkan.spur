@@ -1,4 +1,4 @@
-namespace spur.platform.win32_vulkan
+namespace spur::platform::win32_vulkan
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants
@@ -9,11 +9,11 @@ namespace spur.platform.win32_vulkan
 
   -- Pure-SPUR Win32 windowing, PeekMessageA input polling, and VK_KHR_win32_surface creation.
 
-  extern function GetModuleHandleA(moduleNameAddress: UInt64) returns UInt64 effects [ffi]
+  extern unsafe function GetModuleHandleA(moduleNameAddress: UInt64) returns UInt64 effects [ffi]
 
-  extern function RegisterClassExA(windowClassAddress: UInt64) returns UInt16 effects [ffi]
+  extern unsafe function RegisterClassExA(windowClassAddress: UInt64) returns UInt16 effects [ffi]
 
-  extern function CreateWindowExA(
+  extern unsafe function CreateWindowExA(
     extendedStyle: UInt32,
     classNameAddress: UInt64,
     windowNameAddress: UInt64,
@@ -29,9 +29,9 @@ namespace spur.platform.win32_vulkan
   ) returns UInt64
     effects [ffi]
 
-  extern function ShowWindow(windowHandle: UInt64, showCommand: Int32) returns Int32 effects [ffi]
+  extern unsafe function ShowWindow(windowHandle: UInt64, showCommand: Int32) returns Int32 effects [ffi]
 
-  extern function PeekMessageA(
+  extern unsafe function PeekMessageA(
     messageBufferAddress: UInt64,
     windowHandle: UInt64,
     messageFilterMinimum: UInt32,
@@ -40,11 +40,11 @@ namespace spur.platform.win32_vulkan
   ) returns Int32
     effects [ffi]
 
-  extern function TranslateMessage(messageBufferAddress: UInt64) returns Int32 effects [ffi]
+  extern unsafe function TranslateMessage(messageBufferAddress: UInt64) returns Int32 effects [ffi]
 
-  extern function DispatchMessageA(messageBufferAddress: UInt64) returns UInt64 effects [ffi]
+  extern unsafe function DispatchMessageA(messageBufferAddress: UInt64) returns UInt64 effects [ffi]
 
-  extern function DestroyWindow(windowHandle: UInt64) returns Int32 effects [ffi]
+  extern unsafe function DestroyWindow(windowHandle: UInt64) returns Int32 effects [ffi]
 
   record Win32WindowConfig
     title: String
@@ -87,7 +87,9 @@ namespace spur.platform.win32_vulkan
     if defaultProcedureAddress == 0 as UInt64
       return Err("DefWindowProcA symbol unavailable")
     end
-    let instanceHandle = GetModuleHandleA(0 as UInt64)
+    let instanceHandle = unsafe do
+      GetModuleHandleA(0 as UInt64)
+    end
     var classNameBuffer = nativeBufferFromString("SALVulkanWindowClass")
     var titleBuffer = nativeBufferFromString(config.title)
     var classDescriptor = nativeBufferAllocate(80)
@@ -96,15 +98,21 @@ namespace spur.platform.win32_vulkan
     bytesWriteU64Le(classDescriptor, 8, defaultProcedureAddress)
     bytesWriteU64Le(classDescriptor, 24, instanceHandle)
     bytesWriteU64Le(classDescriptor, 64, classNameBuffer.address)
-    let _ = RegisterClassExA(classDescriptor.address)
-    let windowHandle = CreateWindowExA(0 as UInt32, classNameBuffer.address, titleBuffer.address, 13565952 as UInt32, 0 as Int32, 0 as Int32, config.width as Int32, config.height as Int32, 0 as UInt64, 0 as UInt64, instanceHandle, 0 as UInt64)
+    let _ = unsafe do
+      RegisterClassExA(classDescriptor.address)
+    end
+    let windowHandle = unsafe do
+      CreateWindowExA(0 as UInt32, classNameBuffer.address, titleBuffer.address, 13565952 as UInt32, 0 as Int32, 0 as Int32, config.width as Int32, config.height as Int32, 0 as UInt64, 0 as UInt64, instanceHandle, 0 as UInt64)
+    end
     nativeBufferFree(edit classDescriptor)
     nativeBufferFree(edit titleBuffer)
     nativeBufferFree(edit classNameBuffer)
     if windowHandle == 0 as UInt64
       return Err("CreateWindowExA failed")
     end
-    let _ = ShowWindow(windowHandle, 5 as Int32)
+    let _ = unsafe do
+      ShowWindow(windowHandle, 5 as Int32)
+    end
     return Ok(Win32Window(instanceHandle: instanceHandle, windowHandle: windowHandle, width: config.width, height: config.height))
   end
 
@@ -143,13 +151,19 @@ namespace spur.platform.win32_vulkan
       return events
     end
     var messageBuffer = nativeBufferAllocate(48)
-    while PeekMessageA(messageBuffer.address, window.windowHandle, 0 as UInt32, 0 as UInt32, 1 as UInt32) != 0 as Int32
+    while (unsafe do
+      PeekMessageA(messageBuffer.address, window.windowHandle, 0 as UInt32, 0 as UInt32, 1 as UInt32)
+    end) != 0 as Int32
       let decoded = decodeWin32Message(messageBuffer)
       if decoded != Win32EventNone
         listPush(edit events, decoded)
       end
-      let _ = TranslateMessage(messageBuffer.address)
-      let _ = DispatchMessageA(messageBuffer.address)
+      let _ = unsafe do
+        TranslateMessage(messageBuffer.address)
+      end
+      let _ = unsafe do
+        DispatchMessageA(messageBuffer.address)
+      end
     end
     nativeBufferFree(edit messageBuffer)
     return events
@@ -158,7 +172,9 @@ namespace spur.platform.win32_vulkan
   function win32CloseWindow(edit window: Win32Window) effects [ffi]
   do
     if window.windowHandle != 0 as UInt64
-      let _ = DestroyWindow(window.windowHandle)
+      let _ = unsafe do
+        DestroyWindow(window.windowHandle)
+      end
     end
     window.windowHandle = 0 as UInt64
   end

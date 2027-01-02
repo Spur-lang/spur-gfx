@@ -1,4 +1,4 @@
-namespace spur.gfx.live_present_tests
+namespace spur::gfx::live_present_tests
   use spur::gfx::types
 
   use spur::gfx::mesh3d

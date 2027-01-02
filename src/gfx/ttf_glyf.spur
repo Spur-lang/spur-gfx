@@ -1,4 +1,4 @@
-namespace spur.gfx.ttf
+namespace spur::gfx::ttf
   use spur::gfx::font
 
   -- Pure-SPUR TrueType loca/glyf outline decoder supporting simple outlines and recursive composite glyphs.

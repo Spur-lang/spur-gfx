@@ -1,4 +1,4 @@
-namespace spur.platform.metal_core
+namespace spur::platform::metal_core
   use spur::platform::objc
 
   -- Pure-SPUR Apple Metal 3 GPU compute frustum culling pipeline, shared buffer

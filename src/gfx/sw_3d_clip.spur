@@ -1,4 +1,4 @@
-namespace spur.gfx.sw3d
+namespace spur::gfx::sw3d
   use stdlib::math::linalg
 
   -- Homogeneous clip-space vertex transformation, Sutherland-Hodgman near-plane clipping,

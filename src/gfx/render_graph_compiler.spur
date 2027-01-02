@@ -1,4 +1,4 @@
-namespace spur.gfx.render_graph
+namespace spur::gfx::render_graph
   -- Automatic Render Graph compiler: dependency synthesis, cycle detection, backward-reachability
   -- dead-pass culling, deterministic topological ordering, and minimal synchronization barrier planning.
 

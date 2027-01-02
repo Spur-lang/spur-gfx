@@ -1,4 +1,4 @@
-namespace spur.platform.mobile_surfaces
+namespace spur::platform::mobile_surfaces
   use spur::platform::metal_core
 
   use spur::platform::vulkan_core

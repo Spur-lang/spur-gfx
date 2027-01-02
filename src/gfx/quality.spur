@@ -1,4 +1,4 @@
-namespace spur.gfx.quality
+namespace spur::gfx::quality
   use spur::gfx::types
 
   -- Pure-SPUR Adaptive Quality Governor with 7-tier quality ladder (0.5x BatterySaver through

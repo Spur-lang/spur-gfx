@@ -1,4 +1,4 @@
-namespace spur.gfx.ttf
+namespace spur::gfx::ttf
   use spur::gfx::font
 
   -- Pure-SPUR TrueType glyph rasterizer entrypoints and power-of-2 RGBA8 ASCII atlas packer.

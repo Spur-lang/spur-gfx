@@ -1,4 +1,4 @@
-namespace spur.platform.macos_metal_tests
+namespace spur::platform::macos_metal_tests
   use spur::platform::objc
 
   use spur::platform::metal_core

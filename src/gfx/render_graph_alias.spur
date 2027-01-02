@@ -1,4 +1,4 @@
-namespace spur.gfx.render_graph
+namespace spur::gfx::render_graph
   -- Transient resource lifetime analysis (`[firstPass, lastPass]`) and greedy physical heap
   -- memory aliasing for non-overlapping GPU render graph resources.
 

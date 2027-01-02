@@ -1,4 +1,4 @@
-namespace spur.platform.metal_core
+namespace spur::platform::metal_core
   use spur::platform::objc
 
   -- Pure-SPUR Metal 3 multi-pass 3D renderer:

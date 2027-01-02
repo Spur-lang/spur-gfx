@@ -2,110 +2,110 @@
 -- `backends/llvm` deduplicates identical C symbol names across namespaces into
 -- a single `declare ptr @objc_msgSend(...)` with typed direct call sites.
 
-namespace spur.platform.objc_runtime
-  extern function objc_getClass(nameAddress: UInt64) returns UInt64 effects [ffi]
+namespace spur::platform::objc_runtime
+  extern unsafe function objc_getClass(nameAddress: UInt64) returns UInt64 effects [ffi]
 
-  extern function sel_registerName(nameAddress: UInt64) returns UInt64 effects [ffi]
+  extern unsafe function sel_registerName(nameAddress: UInt64) returns UInt64 effects [ffi]
 
-  extern function objc_autoreleasePoolPush() returns UInt64 effects [ffi]
+  extern unsafe function objc_autoreleasePoolPush() returns UInt64 effects [ffi]
 
-  extern function objc_autoreleasePoolPop(pool: UInt64) effects [ffi]
+  extern unsafe function objc_autoreleasePoolPop(pool: UInt64) effects [ffi]
 
-  extern function MTLCreateSystemDefaultDevice() returns UInt64 effects [ffi]
+  extern unsafe function MTLCreateSystemDefaultDevice() returns UInt64 effects [ffi]
 end
 
-namespace spur.platform.objc_handle0
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt64 effects [ffi]
+namespace spur::platform::objc_handle0
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt64 effects [ffi]
 end
 
-namespace spur.platform.objc_handle1
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64) returns UInt64 effects [ffi]
+namespace spur::platform::objc_handle1
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64) returns UInt64 effects [ffi]
 end
 
-namespace spur.platform.objc_handle2
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64) returns UInt64 effects [ffi]
+namespace spur::platform::objc_handle2
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64) returns UInt64 effects [ffi]
 end
 
-namespace spur.platform.objc_handle3
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64) returns UInt64
+namespace spur::platform::objc_handle3
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64) returns UInt64
     effects [ffi]
 end
 
-namespace spur.platform.objc_void0
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) effects [ffi]
+namespace spur::platform::objc_void0
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) effects [ffi]
 end
 
-namespace spur.platform.objc_void1
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64) effects [ffi]
+namespace spur::platform::objc_void1
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64) effects [ffi]
 end
 
-namespace spur.platform.objc_void2
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64) effects [ffi]
+namespace spur::platform::objc_void2
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64) effects [ffi]
 end
 
-namespace spur.platform.objc_void3
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64) effects [ffi]
+namespace spur::platform::objc_void3
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64) effects [ffi]
 end
 
-namespace spur.platform.objc_void4
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64, fourth: UInt64)
+namespace spur::platform::objc_void4
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, first: UInt64, second: UInt64, third: UInt64, fourth: UInt64)
     effects [ffi]
 end
 
-namespace spur.platform.objc_byte0
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt8 effects [ffi]
+namespace spur::platform::objc_byte0
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt8 effects [ffi]
 end
 
-namespace spur.platform.objc_uint16_zero
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt16 effects [ffi]
+namespace spur::platform::objc_uint16_zero
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns UInt16 effects [ffi]
 end
 
-namespace spur.platform.objc_void_byte1
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, flag: UInt8) effects [ffi]
+namespace spur::platform::objc_void_byte1
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, flag: UInt8) effects [ffi]
 end
 
-namespace spur.platform.objc_float64_zero
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns Float64 effects [ffi]
+namespace spur::platform::objc_float64_zero
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns Float64 effects [ffi]
 end
 
-namespace spur.platform.objc_void_float64
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, value: Float64) effects [ffi]
+namespace spur::platform::objc_void_float64
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, value: Float64) effects [ffi]
 end
 
-namespace spur.platform.objc_cg_point0
+namespace spur::platform::objc_cg_point0
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns CgPoint effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns CgPoint effects [ffi]
 end
 
-namespace spur.platform.objc_cg_rect0
+namespace spur::platform::objc_cg_rect0
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64) returns CgRect effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64) returns CgRect effects [ffi]
 end
 
-namespace spur.platform.objc_void_cg_size
+namespace spur::platform::objc_void_cg_size
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, size: CgSize) effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, size: CgSize) effects [ffi]
 end
 
-namespace spur.platform.objc_void_clear_color
+namespace spur::platform::objc_void_clear_color
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, color: MtlClearColor) effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, color: MtlClearColor) effects [ffi]
 end
 
-namespace spur.platform.objc_void_viewport
+namespace spur::platform::objc_void_viewport
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, viewport: MtlViewport) effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, viewport: MtlViewport) effects [ffi]
 end
 
-namespace spur.platform.objc_window_create
+namespace spur::platform::objc_window_create
   use spur::platform::objc
 
-  extern function objc_msgSend(
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     frame: CgRect,
@@ -116,8 +116,8 @@ namespace spur.platform.objc_window_create
     effects [ffi]
 end
 
-namespace spur.platform.objc_texture_2d
-  extern function objc_msgSend(
+namespace spur::platform::objc_texture_2d
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     pixelFormat: UInt64,
@@ -128,10 +128,10 @@ namespace spur.platform.objc_texture_2d
     effects [ffi]
 end
 
-namespace spur.platform.objc_texture_get_bytes
+namespace spur::platform::objc_texture_get_bytes
   use spur::platform::objc
 
-  extern function objc_msgSend(
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     destinationAddress: UInt64,
@@ -142,8 +142,8 @@ namespace spur.platform.objc_texture_get_bytes
     effects [ffi]
 end
 
-namespace spur.platform.objc_next_event
-  extern function objc_msgSend(
+namespace spur::platform::objc_next_event
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     eventMask: UInt64,
@@ -154,16 +154,16 @@ namespace spur.platform.objc_next_event
     effects [ffi]
 end
 
-namespace spur.platform.objc_void_scissor_rect
+namespace spur::platform::objc_void_scissor_rect
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, scissor: MtlScissorRect) effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, scissor: MtlScissorRect) effects [ffi]
 end
 
-namespace spur.platform.objc_texture_replace_region
+namespace spur::platform::objc_texture_replace_region
   use spur::platform::objc
 
-  extern function objc_msgSend(
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     region: MtlRegion,
@@ -174,8 +174,8 @@ namespace spur.platform.objc_texture_replace_region
     effects [ffi]
 end
 
-namespace spur.platform.objc_void5
-  extern function objc_msgSend(
+namespace spur::platform::objc_void5
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     first: UInt64,
@@ -187,8 +187,8 @@ namespace spur.platform.objc_void5
     effects [ffi]
 end
 
-namespace spur.platform.objc_void6
-  extern function objc_msgSend(
+namespace spur::platform::objc_void6
+  extern unsafe function objc_msgSend(
     receiver: UInt64,
     selector: UInt64,
     first: UInt64,
@@ -201,8 +201,8 @@ namespace spur.platform.objc_void6
     effects [ffi]
 end
 
-namespace spur.platform.objc_compute_dispatch
+namespace spur::platform::objc_compute_dispatch
   use spur::platform::objc
 
-  extern function objc_msgSend(receiver: UInt64, selector: UInt64, gridSize: MtlSize, threadgroupSize: MtlSize) effects [ffi]
+  extern unsafe function objc_msgSend(receiver: UInt64, selector: UInt64, gridSize: MtlSize, threadgroupSize: MtlSize) effects [ffi]
 end

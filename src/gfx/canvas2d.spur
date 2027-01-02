@@ -1,4 +1,4 @@
-namespace spur.gfx.canvas2d
+namespace spur::gfx::canvas2d
   use spur::gfx::types
 
   -- Pure-SPUR immediate-mode 2D command recorder bridged into `spur.gfx.draw2d`.

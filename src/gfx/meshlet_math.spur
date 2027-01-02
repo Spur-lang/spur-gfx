@@ -1,4 +1,4 @@
-namespace spur.gfx.meshlet
+namespace spur::gfx::meshlet
   -- Pure-SPUR 64-bit 3D vector and frustum sphere-test helpers backing `spur.gfx.meshlet`.
 
   record Vector3

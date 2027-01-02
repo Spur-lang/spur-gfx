@@ -1,4 +1,4 @@
-namespace spur.gfx.font_tests
+namespace spur::gfx::font_tests
   use spur::gfx::font
 
   use spur::gfx::ttf

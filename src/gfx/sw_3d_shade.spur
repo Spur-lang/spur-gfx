@@ -1,4 +1,4 @@
-namespace spur.gfx.sw3d
+namespace spur::gfx::sw3d
   use spur::gfx::types
 
   use stdlib::math::linalg

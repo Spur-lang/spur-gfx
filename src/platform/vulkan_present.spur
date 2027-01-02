@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_present
+namespace spur::platform::vulkan_present
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants

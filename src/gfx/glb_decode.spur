@@ -1,4 +1,4 @@
-namespace spur.gfx.glb
+namespace spur::gfx::glb
   use spur::gfx::mesh3d
 
   use stdlib::json

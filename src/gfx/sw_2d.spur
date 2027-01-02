@@ -1,4 +1,4 @@
-namespace spur.gfx.sw
+namespace spur::gfx::sw
   use stdlib::concurrent
 
   use spur::gfx
@@ -30,11 +30,6 @@ namespace spur.gfx.sw
     text: String
   end
 
-  private function swMoved<item>(take value: item) returns item
-  do
-    return value
-  end
-
   -- Renders a triangle concurrently across horizontal tile bands via SPUR scope/spawn,
   -- guaranteeing byte-for-byte parity with single-threaded swDrawTriangleNdc.
   function swRenderTriangleMultiCore(
@@ -59,10 +54,10 @@ namespace spur.gfx.sw
     else
       4
     end
-    let pair = channelNewBytes(bandCount)
+    let pair = channelNew<Bytes>(bandCount)
     let ChannelPair(sender: rootSender, receiver: rootReceiver) = take pair
-    var sender = swMoved(take rootSender)
-    var receiver = swMoved(take rootReceiver)
+    var sender = take rootSender
+    var receiver = take rootReceiver
     scope workers do
       for bandIndex in 0..bandCount
         let tileBand = SwTileBand(
@@ -75,9 +70,10 @@ namespace spur.gfx.sw
         )
         var workerSender = senderClone(edit sender)
         spawn(edit workers, take workerSender) do
+          var localSender = take workerSender
           let chunk = swRenderBandBytes(tileBand)
-          ignoreResult(sendBytes(edit workerSender, chunk))
-          closeSender(take workerSender)
+          ignoreResult(channelSend(edit localSender, chunk))
+          closeSender(take localSender)
         end
       end
     end
@@ -87,7 +83,7 @@ namespace spur.gfx.sw
       listPush(edit orderedBands, bytesNew())
     end
     for _ in 0..bandCount
-      match receiveBytes(edit receiver)
+      match channelRecv(edit receiver)
         case Ok(chunk)
           if bytesLength(chunk) > 0
             let slotIndex = bytesGet(chunk, 0) as Int

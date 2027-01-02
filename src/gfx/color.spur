@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   private function clampByte(v: Int32) returns Int32
     ensures result >= 0 and result <= 255
   do

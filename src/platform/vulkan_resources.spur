@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_resources
+namespace spur::platform::vulkan_resources
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants

@@ -1,4 +1,4 @@
-namespace spur.gfx.sw
+namespace spur::gfx::sw
   use spur::gfx::types
 
   -- Core RGBA8 pixel blending, framebuffer management, NDC triangle rasterization,

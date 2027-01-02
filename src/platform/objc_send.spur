@@ -1,4 +1,4 @@
-namespace spur.platform.objc
+namespace spur::platform::objc
   -- Specialized scalar, CoreGraphics, Metal, and AppKit `objc_msgSend` wrappers.
   -- Shares `spur.platform.objc` so callers only need `use spur::platform::objc`.
 
@@ -15,7 +15,9 @@ namespace spur.platform.objc
     return false
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_byte0::objc_msgSend(target.receiver, target.selector) != 0
+      return (unsafe do
+        spur::platform::objc_byte0::objc_msgSend(target.receiver, target.selector)
+      end) != 0
     end
     return false
   end
@@ -25,7 +27,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_uint16_zero::objc_msgSend(target.receiver, target.selector)
+      return unsafe do
+        spur::platform::objc_uint16_zero::objc_msgSend(target.receiver, target.selector)
+      end
     end
     return 0
   end
@@ -35,7 +39,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_byte1::objc_msgSend(target.receiver, target.selector, boolToObjcByte(flag))
+      unsafe do
+        spur::platform::objc_void_byte1::objc_msgSend(target.receiver, target.selector, boolToObjcByte(flag))
+      end
     end
   end
 
@@ -44,7 +50,9 @@ namespace spur.platform.objc
     return 0.0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_float64_zero::objc_msgSend(target.receiver, target.selector)
+      return unsafe do
+        spur::platform::objc_float64_zero::objc_msgSend(target.receiver, target.selector)
+      end
     end
     return 0.0
   end
@@ -54,7 +62,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_float64::objc_msgSend(target.receiver, target.selector, value)
+      unsafe do
+        spur::platform::objc_void_float64::objc_msgSend(target.receiver, target.selector, value)
+      end
     end
   end
 
@@ -63,7 +73,9 @@ namespace spur.platform.objc
     return CgPoint(0.0, 0.0)
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_cg_point0::objc_msgSend(target.receiver, target.selector)
+      return unsafe do
+        spur::platform::objc_cg_point0::objc_msgSend(target.receiver, target.selector)
+      end
     end
     return CgPoint(0.0, 0.0)
   end
@@ -73,7 +85,9 @@ namespace spur.platform.objc
     return CgRect(0.0, 0.0, 0.0, 0.0)
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_cg_rect0::objc_msgSend(target.receiver, target.selector)
+      return unsafe do
+        spur::platform::objc_cg_rect0::objc_msgSend(target.receiver, target.selector)
+      end
     end
     return CgRect(0.0, 0.0, 0.0, 0.0)
   end
@@ -83,7 +97,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_cg_size::objc_msgSend(target.receiver, target.selector, size)
+      unsafe do
+        spur::platform::objc_void_cg_size::objc_msgSend(target.receiver, target.selector, size)
+      end
     end
   end
 
@@ -92,7 +108,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_clear_color::objc_msgSend(target.receiver, target.selector, color)
+      unsafe do
+        spur::platform::objc_void_clear_color::objc_msgSend(target.receiver, target.selector, color)
+      end
     end
   end
 
@@ -101,7 +119,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_viewport::objc_msgSend(target.receiver, target.selector, viewport)
+      unsafe do
+        spur::platform::objc_void_viewport::objc_msgSend(target.receiver, target.selector, viewport)
+      end
     end
   end
 
@@ -110,7 +130,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_window_create::objc_msgSend(target.receiver, target.selector, request.frame, request.styleMask, request.backingStore, boolToObjcByte(request.deferFlag))
+      return unsafe do
+        spur::platform::objc_window_create::objc_msgSend(target.receiver, target.selector, request.frame, request.styleMask, request.backingStore, boolToObjcByte(request.deferFlag))
+      end
     end
     return 0
   end
@@ -120,7 +142,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_texture_2d::objc_msgSend(target.receiver, target.selector, request.pixelFormat, request.width, request.height, boolToObjcByte(request.mipmapped))
+      return unsafe do
+        spur::platform::objc_texture_2d::objc_msgSend(target.receiver, target.selector, request.pixelFormat, request.width, request.height, boolToObjcByte(request.mipmapped))
+      end
     end
     return 0
   end
@@ -130,7 +154,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_texture_get_bytes::objc_msgSend(target.receiver, target.selector, request.destinationAddress, request.bytesPerRow, request.region, request.mipmapLevel)
+      unsafe do
+        spur::platform::objc_texture_get_bytes::objc_msgSend(target.receiver, target.selector, request.destinationAddress, request.bytesPerRow, request.region, request.mipmapLevel)
+      end
     end
   end
 
@@ -153,7 +179,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void_scissor_rect::objc_msgSend(target.receiver, target.selector, scissor)
+      unsafe do
+        spur::platform::objc_void_scissor_rect::objc_msgSend(target.receiver, target.selector, scissor)
+      end
     end
   end
 
@@ -162,7 +190,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_texture_replace_region::objc_msgSend(target.receiver, target.selector, request.region, request.mipmapLevel, request.sourceAddress, request.bytesPerRow)
+      unsafe do
+        spur::platform::objc_texture_replace_region::objc_msgSend(target.receiver, target.selector, request.region, request.mipmapLevel, request.sourceAddress, request.bytesPerRow)
+      end
     end
   end
 
@@ -188,7 +218,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void5::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth, arguments.fifth)
+      unsafe do
+        spur::platform::objc_void5::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth, arguments.fifth)
+      end
     end
   end
 
@@ -197,7 +229,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_void6::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth, arguments.fifth, arguments.sixth)
+      unsafe do
+        spur::platform::objc_void6::objc_msgSend(target.receiver, target.selector, arguments.first, arguments.second, arguments.third, arguments.fourth, arguments.fifth, arguments.sixth)
+      end
     end
   end
 
@@ -206,7 +240,9 @@ namespace spur.platform.objc
     return 0
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      return spur::platform::objc_next_event::objc_msgSend(target.receiver, target.selector, request.eventMask, request.untilDate, request.runLoopMode, boolToObjcByte(request.dequeue))
+      return unsafe do
+        spur::platform::objc_next_event::objc_msgSend(target.receiver, target.selector, request.eventMask, request.untilDate, request.runLoopMode, boolToObjcByte(request.dequeue))
+      end
     end
     return 0
   end
@@ -216,7 +252,9 @@ namespace spur.platform.objc
     return
   target(native)
     if targetOs() == "darwin" or targetOs() == "ios"
-      spur::platform::objc_compute_dispatch::objc_msgSend(target.receiver, target.selector, gridSize, threadgroupSize)
+      unsafe do
+        spur::platform::objc_compute_dispatch::objc_msgSend(target.receiver, target.selector, gridSize, threadgroupSize)
+      end
     end
   end
 end

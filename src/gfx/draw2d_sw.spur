@@ -1,4 +1,4 @@
-namespace spur.gfx.draw2d
+namespace spur::gfx::draw2d
   use spur::gfx::types
 
   use stdlib::math::linalg

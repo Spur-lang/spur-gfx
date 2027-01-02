@@ -1,4 +1,4 @@
-namespace spur.gfx.draw2d
+namespace spur::gfx::draw2d
   use spur::gfx::types
 
   use spur::platform::web_gpu
@@ -75,14 +75,20 @@ namespace spur.gfx.draw2d
     else
       upload.minimumBytes
     end)
-    let bufferHandle = spur_gpu_create_buffer(surface.deviceHandle, targetLength, upload.usageBits)
+    let bufferHandle = unsafe do
+      spur_gpu_create_buffer(surface.deviceHandle, targetLength, upload.usageBits)
+    end
     if bufferHandle <= 0
       return Err(GfxPipelineFailed(reason: "spur_gpu_create_buffer failed for 2D payload"))
     end
     let encoded = webGpuEncodePaddedHex(upload.payload, targetLength)
-    let writeStatus = spur_gpu_write_buffer_hex(surface.deviceHandle, bufferHandle, 0, asStrSlice(encoded))
+    let writeStatus = unsafe do
+      spur_gpu_write_buffer_hex(surface.deviceHandle, bufferHandle, 0, asStrSlice(encoded))
+    end
     if writeStatus < 0
-      spur_gpu_release_buffer(bufferHandle)
+      unsafe do
+        spur_gpu_release_buffer(bufferHandle)
+      end
       return Err(GfxPipelineFailed(reason: "spur_gpu_write_buffer_hex failed for 2D payload"))
     end
     return Ok(bufferHandle)
@@ -103,7 +109,9 @@ namespace spur.gfx.draw2d
       return Ok(0)
     end
     let encoded = webGpuEncodePaddedHex(texture.pixelsRgba8, expectedBytes)
-    let textureHandle = spur_gpu_create_texture_rgba8_hex(surface.deviceHandle, texture.width, texture.height, asStrSlice(encoded))
+    let textureHandle = unsafe do
+      spur_gpu_create_texture_rgba8_hex(surface.deviceHandle, texture.width, texture.height, asStrSlice(encoded))
+    end
     if textureHandle <= 0
       return Err(GfxPipelineFailed(reason: "spur_gpu_create_texture_rgba8_hex failed for 2D atlas"))
     end
@@ -204,7 +212,9 @@ namespace spur.gfx.draw2d
       case Ok(_)
     end
     if options.presentFrame
-      let presentStatus = spur_gpu_present_frame(surface.surfaceHandle, 0)
+      let presentStatus = unsafe do
+        spur_gpu_present_frame(surface.surfaceHandle, 0)
+      end
       if presentStatus < 0
         return Err(GfxSurfaceFailed(reason: "spur_gpu_present_frame failed"))
       end
@@ -240,7 +250,9 @@ namespace spur.gfx.draw2d
     let shaderText = draw2dWgslShader()
     let vertexText = draw2dWgslVertexEntry()
     let fragmentText = draw2dWgslFragmentEntry()
-    let pipelineHandle = spur_gpu_create_render_pipeline(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), 0 as UInt32)
+    let pipelineHandle = unsafe do
+      spur_gpu_create_render_pipeline(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), 0 as UInt32)
+    end
     if pipelineHandle <= 0
       return Err(GfxShaderCompileFailed(reason: "browser WebGPU 2D render pipeline creation failed"))
     end
@@ -249,24 +261,30 @@ namespace spur.gfx.draw2d
       case Ok(handle)
         handle
       case Err(error)
-        let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        let _ = unsafe do
+          spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        end
         return Err(error)
     end
     let instanceBuffer = match createAndUploadWebGpuBuffer(surface, WebGpuBufferUpload(payload: instanceBytes, minimumBytes: 80, usageBits: wgpuStorageBit() | wgpuCopyDestinationBit()))
       case Ok(handle)
         handle
       case Err(error)
-        spur_gpu_release_buffer(uniformBuffer)
-        let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        unsafe do
+          spur_gpu_release_buffer(uniformBuffer)
+          let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        end
         return Err(error)
     end
     let textureHandle = match uploadWebGpuAtlasTexture(surface, resolved.texture)
       case Ok(handle)
         handle
       case Err(error)
-        spur_gpu_release_buffer(instanceBuffer)
-        spur_gpu_release_buffer(uniformBuffer)
-        let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        unsafe do
+          spur_gpu_release_buffer(instanceBuffer)
+          spur_gpu_release_buffer(uniformBuffer)
+          let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+        end
         return Err(error)
     end
     let drawOutcome: Result<Bool, GfxError> = match webGpuCreateBindGroup2d(surface, WebGpuBindGroup2dBinding(
@@ -292,9 +310,11 @@ namespace spur.gfx.draw2d
     if textureHandle > 0
       ignoreResult(webGpuReleaseTexture(surface, textureHandle))
     end
-    spur_gpu_release_buffer(instanceBuffer)
-    spur_gpu_release_buffer(uniformBuffer)
-    let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+    unsafe do
+      spur_gpu_release_buffer(instanceBuffer)
+      spur_gpu_release_buffer(uniformBuffer)
+      let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+    end
     return drawOutcome
   end
 

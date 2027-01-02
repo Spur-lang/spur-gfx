@@ -1,4 +1,4 @@
-namespace spur.platform.macos_window
+namespace spur::platform::macos_window
   use spur::platform::objc
 
   -- Pure-SPUR macOS AppKit NSWindow + QuartzCore CAMetalLayer window driver.

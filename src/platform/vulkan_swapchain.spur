@@ -1,4 +1,4 @@
-namespace spur.platform.vulkan_swapchain
+namespace spur::platform::vulkan_swapchain
   use stdlib::platform::dynlib
 
   use spur::platform::vulkan_constants

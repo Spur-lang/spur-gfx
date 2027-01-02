@@ -1,4 +1,4 @@
-namespace spur.gfx.draw3d
+namespace spur::gfx::draw3d
   use spur::gfx::types
 
   use spur::gfx::draw2d
@@ -73,7 +73,9 @@ namespace spur.gfx.draw3d
     if config.alphaBlend
       flags = flags | wgpuPipeline3dAlphaBlendBit()
     end
-    let pipelineHandle = spur_gpu_create_render_pipeline_3d(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), 0 as UInt32, flags)
+    let pipelineHandle = unsafe do
+      spur_gpu_create_render_pipeline_3d(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), 0 as UInt32, flags)
+    end
     if pipelineHandle <= 0
       return Err(GfxShaderCompileFailed(reason: "browser WebGPU 3D render pipeline compilation failed"))
     end
@@ -359,7 +361,9 @@ namespace spur.gfx.draw3d
         return Err(error)
       case Ok(_)
     end
-    let presentStatus = spur_gpu_present_frame(surface.surfaceHandle, 0)
+    let presentStatus = unsafe do
+      spur_gpu_present_frame(surface.surfaceHandle, 0)
+    end
     if presentStatus < 0
       return Err(GfxSurfaceFailed(reason: "spur_gpu_present_frame failed after 3D pass"))
     end

@@ -1,4 +1,4 @@
-namespace spur.gfx
+namespace spur::gfx
   private function countColor(pixels: Slice<UInt32>, color: UInt32) returns Int
   do
     var count = 0

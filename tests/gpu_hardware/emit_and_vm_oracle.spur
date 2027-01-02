@@ -1,4 +1,4 @@
-namespace tests.gpu_hardware.emit_and_vm_oracle
+namespace tests::gpu_hardware::emit_and_vm_oracle
   use types::bc
 
   use types::mir

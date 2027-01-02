@@ -1,4 +1,4 @@
-namespace spur.gfx.sw_tests
+namespace spur::gfx::sw_tests
   use spur::gfx::sw
 
   use spur::gfx::types

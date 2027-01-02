@@ -1,4 +1,4 @@
-namespace spur.gfx.timestep_tests
+namespace spur::gfx::timestep_tests
   use spur::gfx::timestep
 
   private function assertNearFloat32(actual: Float32, expected: Float32)

@@ -1,4 +1,4 @@
-namespace spur.gfx.types
+namespace spur::gfx::types
   -- Unified cross-backend graphics types shared by Metal, Vulkan, WebGPU, WebGL2, and Tier-3 CPU.
 
   choice GfxTier

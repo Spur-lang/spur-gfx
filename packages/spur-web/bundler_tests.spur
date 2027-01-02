@@ -1,4 +1,4 @@
-namespace packages.spur_web.bundler_tests
+namespace packages::spur_web::bundler_tests
   use pkg::manifest_web
 
   use packages::spur_web::bundler

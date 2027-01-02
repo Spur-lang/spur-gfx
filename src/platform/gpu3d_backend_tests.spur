@@ -1,4 +1,4 @@
-namespace spur.platform.gpu3d_backend_tests
+namespace spur::platform::gpu3d_backend_tests
   use spur::platform::objc
 
   use spur::platform::metal_core

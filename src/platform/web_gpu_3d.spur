@@ -1,4 +1,4 @@
-namespace spur.platform.web_gpu
+namespace spur::platform::web_gpu
 
   -- Pure-SPUR browser WebGPU/WebGL2 3D depth-buffer, Reversed-Z pipeline, shadow pass,
   -- 3D bind-group, and load-preserving HUD overlay wrappers gated behind `target(wasm)`.
@@ -106,7 +106,10 @@ namespace spur.platform.web_gpu
     else
       0
     end
-    return webGpu3dHandleStatus(spur_gpu_create_depth_texture(surface.deviceHandle, config.width, config.height, usageFlags))
+    let handle = unsafe do
+      spur_gpu_create_depth_texture(surface.deviceHandle, config.width, config.height, usageFlags)
+    end
+    return webGpu3dHandleStatus(handle)
   end
 
   function webGpuCreatePipeline3d(
@@ -128,7 +131,9 @@ namespace spur.platform.web_gpu
     let fragmentText = config.fragmentEntry
     let formatCode = gpuFormatCode(config.format)
     let flags = webGpuBuildPipeline3dFlags(config)
-    let pipelineHandle = spur_gpu_create_render_pipeline_3d(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), formatCode, flags)
+    let pipelineHandle = unsafe do
+      spur_gpu_create_render_pipeline_3d(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), formatCode, flags)
+    end
     if pipelineHandle <= 0
       return Err(GpuShaderCompileFailed(reason: "browser WebGPU/WebGL2 3D pipeline compilation failed"))
     end
@@ -146,7 +151,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.deviceHandle <= 0
       return Err(GpuSurfaceUnavailable)
     end
-    return webGpu3dHandleStatus(spur_gpu_create_bind_group_3d(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.uniformBufferHandle, binding.materialBufferHandle, binding.albedoTextureHandle, binding.shadowTextureHandle))
+    let handle = unsafe do
+      spur_gpu_create_bind_group_3d(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.uniformBufferHandle, binding.materialBufferHandle, binding.albedoTextureHandle, binding.shadowTextureHandle)
+    end
+    return webGpu3dHandleStatus(handle)
   end
 
   function webGpuBeginRenderPassDepth(
@@ -161,7 +169,10 @@ namespace spur.platform.web_gpu
       return Err(GpuSurfaceUnavailable)
     end
     let flags = webGpuBuildPassDepthFlags(config)
-    return webGpu3dHandleStatus(spur_gpu_begin_render_pass_depth(surface.deviceHandle, surface.surfaceHandle, config.depthTextureHandle, config.clearColor.clearRed, config.clearColor.clearGreen, config.clearColor.clearBlue, config.clearColor.clearAlpha, config.depthClear, flags))
+    let handle = unsafe do
+      spur_gpu_begin_render_pass_depth(surface.deviceHandle, surface.surfaceHandle, config.depthTextureHandle, config.clearColor.clearRed, config.clearColor.clearGreen, config.clearColor.clearBlue, config.clearColor.clearAlpha, config.depthClear, flags)
+    end
+    return webGpu3dHandleStatus(handle)
   end
 
   function wgpuDepthTextureShaderReadableBit() returns Int32

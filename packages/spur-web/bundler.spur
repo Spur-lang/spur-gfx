@@ -1,4 +1,4 @@
-namespace packages.spur_web.bundler
+namespace packages::spur_web::bundler
   use pkg::manifest_web
 
   use util::text
@@ -75,7 +75,7 @@ namespace packages.spur_web.bundler
 
   private function binaryFile(relativePath: String, octets: List<UInt8>) returns WebBundleFile effects [alloc]
   do
-    return WebBundleFile(relativePath: relativePath, contentText: "", binaryOctets: listClone(octets), isBinary: true)
+    return WebBundleFile(relativePath: relativePath, contentText: "", binaryOctets: octets, isBinary: true)
   end
 
   function escapeHtmlText(raw: String) returns String effects [alloc]

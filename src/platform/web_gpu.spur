@@ -1,4 +1,4 @@
-namespace spur.platform.web_gpu
+namespace spur::platform::web_gpu
 
   -- Pure-SPUR browser WebGPU/WebGL2 render-pass wrapper gated behind `target(wasm)` so
   -- native builds never link browser `spur_gpu_*` host imports.
@@ -144,19 +144,29 @@ namespace spur.platform.web_gpu
       return Err(GpuInvalidLayout(reason: "canvas dimensions must be positive"))
     end
     let preferFlag: Int32 = webGpuBoolFlag(config.preferWebGpu)
-    let deviceHandle = spur_gpu_request_device(preferFlag)
+    let deviceHandle = unsafe do
+      spur_gpu_request_device(preferFlag)
+    end
     if deviceHandle <= 0
       return Err(GpuNoAdapter)
     end
     let windowFlags: Int32 = webGpuBoolFlag(config.fullscreen)
     let windowTitle = config.title
-    let surfaceHandle = spur_gpu_open_canvas(asStrSlice(windowTitle), config.width as Int32, config.height as Int32, windowFlags)
+    let surfaceHandle = unsafe do
+      spur_gpu_open_canvas(asStrSlice(windowTitle), config.width as Int32, config.height as Int32, windowFlags)
+    end
     if surfaceHandle <= 0
-      spur_gpu_release_device(deviceHandle)
+      unsafe do
+        spur_gpu_release_device(deviceHandle)
+      end
       return Err(GpuSurfaceUnavailable)
     end
-    let polledWidth = spur_gpu_poll_input_field(surfaceHandle, 0) as Int
-    let polledHeight = spur_gpu_poll_input_field(surfaceHandle, 1) as Int
+    let polledWidth = (unsafe do
+      spur_gpu_poll_input_field(surfaceHandle, 0)
+    end) as Int
+    let polledHeight = (unsafe do
+      spur_gpu_poll_input_field(surfaceHandle, 1)
+    end) as Int
     let backingWidth = webGpuPositiveOr(polledWidth, config.width)
     let backingHeight = webGpuPositiveOr(polledHeight, config.height)
     return Ok(WebGpuSurface(deviceHandle, surfaceHandle, backingWidth, backingHeight, config.format, true))
@@ -179,7 +189,9 @@ namespace spur.platform.web_gpu
     let shaderText = config.shaderSource
     let vertexText = config.vertexEntry
     let fragmentText = config.fragmentEntry
-    let pipelineHandle = spur_gpu_create_render_pipeline(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), gpuFormatCode(config.format))
+    let pipelineHandle = unsafe do
+      spur_gpu_create_render_pipeline(surface.deviceHandle, asStrSlice(shaderText), asStrSlice(vertexText), asStrSlice(fragmentText), gpuFormatCode(config.format))
+    end
     if pipelineHandle <= 0
       return Err(GpuShaderCompileFailed(reason: "browser WebGPU render pipeline creation failed"))
     end
@@ -194,7 +206,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.deviceHandle <= 0
       return Err(GpuSurfaceUnavailable)
     end
-    return webGpuHandleStatus(spur_gpu_create_texture_rgba8(surface.deviceHandle, upload.width, upload.height, upload.rgbaPointer, upload.byteLength))
+    let handle = unsafe do
+      spur_gpu_create_texture_rgba8(surface.deviceHandle, upload.width, upload.height, upload.rgbaPointer, upload.byteLength)
+    end
+    return webGpuHandleStatus(handle)
   end
 
   function webGpuReleaseTexture(surface: WebGpuSurface, textureHandle: Int) returns Result<Unit, GpuError>
@@ -205,7 +220,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or textureHandle <= 0
       return Ok()
     end
-    return webGpuUnitStatus(spur_gpu_release_texture(surface.deviceHandle, textureHandle))
+    let status = unsafe do
+      spur_gpu_release_texture(surface.deviceHandle, textureHandle)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuCreateBindGroup(surface: WebGpuSurface, binding: WebGpuBindGroupBinding) returns Result<Int, GpuError>
@@ -216,7 +234,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.deviceHandle <= 0
       return Err(GpuSurfaceUnavailable)
     end
-    return webGpuHandleStatus(spur_gpu_create_bind_group(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.resourceKind, binding.resourceHandle))
+    let handle = unsafe do
+      spur_gpu_create_bind_group(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.resourceKind, binding.resourceHandle)
+    end
+    return webGpuHandleStatus(handle)
   end
 
   function webGpuCreateBindGroup2d(
@@ -230,7 +251,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.deviceHandle <= 0
       return Err(GpuSurfaceUnavailable)
     end
-    return webGpuHandleStatus(spur_gpu_create_bind_group_2d(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.uniformBufferHandle, binding.instanceBufferHandle, binding.textureHandle))
+    let handle = unsafe do
+      spur_gpu_create_bind_group_2d(surface.deviceHandle, binding.pipelineHandle, binding.groupIndex, binding.uniformBufferHandle, binding.instanceBufferHandle, binding.textureHandle)
+    end
+    return webGpuHandleStatus(handle)
   end
 
   function webGpuReleaseBindGroup(surface: WebGpuSurface, bindGroupHandle: Int) returns Result<Unit, GpuError>
@@ -241,7 +265,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or bindGroupHandle <= 0
       return Ok()
     end
-    return webGpuUnitStatus(spur_gpu_release_bind_group(surface.deviceHandle, bindGroupHandle))
+    let status = unsafe do
+      spur_gpu_release_bind_group(surface.deviceHandle, bindGroupHandle)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuBeginRenderPass(surface: WebGpuSurface, clearColor: WebGpuClearColor) returns Result<Int, GpuError>
@@ -252,7 +279,10 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.deviceHandle <= 0 or surface.surfaceHandle <= 0
       return Err(GpuSurfaceUnavailable)
     end
-    return webGpuHandleStatus(spur_gpu_begin_render_pass(surface.deviceHandle, surface.surfaceHandle, clearColor.clearRed, clearColor.clearGreen, clearColor.clearBlue, clearColor.clearAlpha))
+    let handle = unsafe do
+      spur_gpu_begin_render_pass(surface.deviceHandle, surface.surfaceHandle, clearColor.clearRed, clearColor.clearGreen, clearColor.clearBlue, clearColor.clearAlpha)
+    end
+    return webGpuHandleStatus(handle)
   end
 
   function webGpuPassSetPipeline(passHandle: Int, pipeline: WebGpuRenderPipeline) returns Result<Unit, GpuError>
@@ -260,7 +290,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_set_pipeline(passHandle, pipeline.pipelineHandle))
+    let status = unsafe do
+      spur_gpu_pass_set_pipeline(passHandle, pipeline.pipelineHandle)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassSetBindGroup(passHandle: Int, groupIndex: Int32, bindGroupHandle: Int) returns Result<Unit, GpuError>
@@ -268,7 +301,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_set_bind_group(passHandle, groupIndex, bindGroupHandle))
+    let status = unsafe do
+      spur_gpu_pass_set_bind_group(passHandle, groupIndex, bindGroupHandle)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassSetVertexBuffer(passHandle: Int, binding: WebGpuVertexBufferBinding) returns Result<Unit, GpuError>
@@ -276,7 +312,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_set_vertex_buffer(passHandle, binding.slot, binding.bufferHandle, binding.byteOffset))
+    let status = unsafe do
+      spur_gpu_pass_set_vertex_buffer(passHandle, binding.slot, binding.bufferHandle, binding.byteOffset)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassSetIndexBuffer(passHandle: Int, binding: WebGpuIndexBufferBinding) returns Result<Unit, GpuError>
@@ -284,7 +323,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_set_index_buffer(passHandle, binding.bufferHandle, binding.indexFormat, binding.byteOffset))
+    let status = unsafe do
+      spur_gpu_pass_set_index_buffer(passHandle, binding.bufferHandle, binding.indexFormat, binding.byteOffset)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassSetScissor(passHandle: Int, scissor: WebGpuScissorRect) returns Result<Unit, GpuError>
@@ -292,7 +334,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_set_scissor(passHandle, scissor.originHorizontal, scissor.originVertical, scissor.scissorWidth, scissor.scissorHeight))
+    let status = unsafe do
+      spur_gpu_pass_set_scissor(passHandle, scissor.originHorizontal, scissor.originVertical, scissor.scissorWidth, scissor.scissorHeight)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassDraw(passHandle: Int, drawCall: WebGpuDrawCommand) returns Result<Unit, GpuError>
@@ -300,7 +345,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_draw(passHandle, drawCall.vertexCount, drawCall.instanceCount, drawCall.firstVertex, drawCall.firstInstance))
+    let status = unsafe do
+      spur_gpu_pass_draw(passHandle, drawCall.vertexCount, drawCall.instanceCount, drawCall.firstVertex, drawCall.firstInstance)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuPassDrawIndexed(passHandle: Int, drawCall: WebGpuDrawIndexedCommand) returns Result<Unit, GpuError>
@@ -308,7 +356,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_pass_draw_indexed(passHandle, drawCall.indexCount, drawCall.instanceCount, drawCall.firstIndex, drawCall.baseVertex, drawCall.firstInstance))
+    let status = unsafe do
+      spur_gpu_pass_draw_indexed(passHandle, drawCall.indexCount, drawCall.instanceCount, drawCall.firstIndex, drawCall.baseVertex, drawCall.firstInstance)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuEndRenderPass(surface: WebGpuSurface, passHandle: Int) returns Result<Unit, GpuError>
@@ -316,7 +367,10 @@ namespace spur.platform.web_gpu
   default
     return Err(GpuSurfaceUnavailable)
   target(wasm)
-    return webGpuUnitStatus(spur_gpu_end_render_pass(surface.deviceHandle, passHandle))
+    let status = unsafe do
+      spur_gpu_end_render_pass(surface.deviceHandle, passHandle)
+    end
+    return webGpuUnitStatus(status)
   end
 
   function webGpuRenderTriangleFrame(
@@ -340,7 +394,9 @@ namespace spur.platform.web_gpu
     try webGpuPassSetScissor(passHandle, WebGpuScissorRect(0, 0, scissorWidth, scissorHeight))
     try webGpuPassDraw(passHandle, WebGpuDrawCommand(frame.vertexCount, 1, 0, 0))
     try webGpuEndRenderPass(surface, passHandle)
-    let presentStatus = spur_gpu_present_frame(surface.surfaceHandle, frame.frameIndex)
+    let presentStatus = unsafe do
+      spur_gpu_present_frame(surface.surfaceHandle, frame.frameIndex)
+    end
     if presentStatus < 0
       return Err(GpuBackendError(code: presentStatus))
     end
@@ -355,7 +411,9 @@ namespace spur.platform.web_gpu
     if not surface.isLive or outputPointer < 0
       return Err(GpuSurfaceUnavailable)
     end
-    let status = spur_gpu_poll_input(surface.surfaceHandle, outputPointer)
+    let status = unsafe do
+      spur_gpu_poll_input(surface.surfaceHandle, outputPointer)
+    end
     if status < 0
       return Err(GpuBackendError(code: status))
     end
@@ -370,7 +428,9 @@ namespace spur.platform.web_gpu
     if not surface.isLive or outputPointer < 0
       return Err(GpuSurfaceUnavailable)
     end
-    let status = spur_gpu_poll_touch_dpi(surface.surfaceHandle, outputPointer)
+    let status = unsafe do
+      spur_gpu_poll_touch_dpi(surface.surfaceHandle, outputPointer)
+    end
     if status < 0
       return Err(GpuBackendError(code: status))
     end
@@ -384,7 +444,9 @@ namespace spur.platform.web_gpu
     if not surface.isLive or surface.surfaceHandle <= 0
       return 0
     end
-    return spur_gpu_poll_input_field(surface.surfaceHandle, fieldIndex)
+    return unsafe do
+      spur_gpu_poll_input_field(surface.surfaceHandle, fieldIndex)
+    end
   end
 
   function webGpuClose(surface: WebGpuSurface, pipeline: WebGpuRenderPipeline) returns Result<Unit, GpuError>
@@ -393,13 +455,19 @@ namespace spur.platform.web_gpu
     return Ok()
   target(wasm)
     if pipeline.isLive and pipeline.pipelineHandle > 0 and surface.deviceHandle > 0
-      let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+      let _ = unsafe do
+        spur_gpu_release_render_pipeline(surface.deviceHandle, pipeline.pipelineHandle)
+      end
     end
     if surface.isLive and surface.surfaceHandle > 0
-      let _ = spur_gpu_release_surface(surface.surfaceHandle)
+      let _ = unsafe do
+        spur_gpu_release_surface(surface.surfaceHandle)
+      end
     end
     if surface.isLive and surface.deviceHandle > 0
-      spur_gpu_release_device(surface.deviceHandle)
+      unsafe do
+        spur_gpu_release_device(surface.deviceHandle)
+      end
     end
     return Ok()
   end

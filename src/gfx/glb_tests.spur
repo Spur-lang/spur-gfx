@@ -1,4 +1,4 @@
-namespace spur.gfx.glb_tests
+namespace spur::gfx::glb_tests
   use stdlib::bytes
 
   use spur::gfx::camera3d

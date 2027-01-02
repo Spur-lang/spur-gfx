@@ -1,4 +1,4 @@
-namespace spur.gfx.meshlet
+namespace spur::gfx::meshlet
   use spur::gfx::types
 
   -- Pure-SPUR meshlet builder, bounding-sphere + normal-cone packer (standard 64-vertex /

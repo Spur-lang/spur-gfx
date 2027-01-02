@@ -1,4 +1,4 @@
-namespace spur.gfx.png_tests
+namespace spur::gfx::png_tests
   use spur::gfx::png
 
   private record PixelCoord

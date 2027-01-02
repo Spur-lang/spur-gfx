@@ -1,4 +1,4 @@
-namespace tests.gpu_hardware.metal_live_parity
+namespace tests::gpu_hardware::metal_live_parity
   use util::text
 
   use backends::devices::msl_mesh_coopmat
@@ -9,16 +9,21 @@ namespace tests.gpu_hardware.metal_live_parity
 
   use stdlib::tensor
 
-  extern function spur_parity_shader_length(slotIndex: Int) returns Int effects [ffi]
+  extern unsafe function spur_parity_shader_length(slotIndex: Int) returns Int effects [ffi]
 
-  extern function spur_parity_shader_byte(slotIndex: Int, byteIndex: Int) returns Int effects [ffi]
+  extern unsafe function spur_parity_shader_byte(slotIndex: Int, byteIndex: Int) returns Int effects [ffi]
 
   private function loadEmittedShader(slotIndex: Int) returns String effects [alloc, ffi]
   do
-    let totalBytes = spur_parity_shader_length(slotIndex)
+    let totalBytes = unsafe do
+      spur_parity_shader_length(slotIndex)
+    end
     var rawBytes = bytesNew()
     for position in 0..totalBytes
-      bytesPush(edit rawBytes, spur_parity_shader_byte(slotIndex, position) as UInt8)
+      let octet = unsafe do
+        spur_parity_shader_byte(slotIndex, position)
+      end
+      bytesPush(edit rawBytes, octet as UInt8)
     end
     return bytesToString(rawBytes)
   end

@@ -1,4 +1,4 @@
-namespace spur.gfx.timestep
+namespace spur::gfx::timestep
   -- Zero-allocation fixed-timestep simulation accumulator with spiral-of-death clamping.
 
   record FixedTimestep

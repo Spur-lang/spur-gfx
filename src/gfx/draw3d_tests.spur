@@ -1,4 +1,4 @@
-namespace spur.gfx.draw3d_tests
+namespace spur::gfx::draw3d_tests
   use stdlib::bytes
 
   use spur::gfx::types

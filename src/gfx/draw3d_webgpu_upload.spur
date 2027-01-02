@@ -1,4 +1,4 @@
-namespace spur.gfx.draw3d
+namespace spur::gfx::draw3d
   use spur::gfx::types
 
   use spur::gfx::mesh3d
@@ -85,14 +85,20 @@ namespace spur.gfx.draw3d
     else
       upload.minimumBytes
     end)
-    let bufferHandle = spur_gpu_create_buffer(surface.deviceHandle, targetLength, upload.usageBits)
+    let bufferHandle = unsafe do
+      spur_gpu_create_buffer(surface.deviceHandle, targetLength, upload.usageBits)
+    end
     if bufferHandle <= 0
       return Err(GfxPipelineFailed(reason: "spur_gpu_create_buffer failed for 3D payload"))
     end
     let encoded = webGpuEncodePaddedHex(upload.payload, targetLength)
-    let writeStatus = spur_gpu_write_buffer_hex(surface.deviceHandle, bufferHandle, 0, asStrSlice(encoded))
+    let writeStatus = unsafe do
+      spur_gpu_write_buffer_hex(surface.deviceHandle, bufferHandle, 0, asStrSlice(encoded))
+    end
     if writeStatus < 0
-      spur_gpu_release_buffer(bufferHandle)
+      unsafe do
+        spur_gpu_release_buffer(bufferHandle)
+      end
       return Err(GfxPipelineFailed(reason: "spur_gpu_write_buffer_hex failed for 3D payload"))
     end
     return Ok(bufferHandle)
@@ -115,7 +121,9 @@ namespace spur.gfx.draw3d
       return Err(GfxOutOfBounds(reason: "WebGPU 3D texture dimensions or pixel length invalid"))
     end
     let encoded = webGpuEncodePaddedHex(pixels, expectedBytes)
-    let textureHandle = spur_gpu_create_texture_rgba8_hex(surface.deviceHandle, size.width, size.height, asStrSlice(encoded))
+    let textureHandle = unsafe do
+      spur_gpu_create_texture_rgba8_hex(surface.deviceHandle, size.width, size.height, asStrSlice(encoded))
+    end
     if textureHandle <= 0
       return Err(GfxPipelineFailed(reason: "spur_gpu_create_texture_rgba8_hex failed for 3D texture"))
     end
@@ -147,16 +155,24 @@ namespace spur.gfx.draw3d
       ignoreResult(webGpuReleaseTexture(surface, item.albedoTexture))
     end
     if item.materialBuffer > 0
-      spur_gpu_release_buffer(item.materialBuffer)
+      unsafe do
+        spur_gpu_release_buffer(item.materialBuffer)
+      end
     end
     if item.uniformBuffer > 0
-      spur_gpu_release_buffer(item.uniformBuffer)
+      unsafe do
+        spur_gpu_release_buffer(item.uniformBuffer)
+      end
     end
     if item.indexBuffer > 0
-      spur_gpu_release_buffer(item.indexBuffer)
+      unsafe do
+        spur_gpu_release_buffer(item.indexBuffer)
+      end
     end
     if item.vertexBuffer > 0
-      spur_gpu_release_buffer(item.vertexBuffer)
+      unsafe do
+        spur_gpu_release_buffer(item.vertexBuffer)
+      end
     end
   end
 
@@ -178,10 +194,14 @@ namespace spur.gfx.draw3d
       ignoreResult(webGpuReleaseTexture(surface, frame.depthTexture))
     end
     if frame.shadowPipeline.isLive and frame.shadowPipeline.pipelineHandle > 0
-      let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, frame.shadowPipeline.pipelineHandle)
+      let _ = unsafe do
+        spur_gpu_release_render_pipeline(surface.deviceHandle, frame.shadowPipeline.pipelineHandle)
+      end
     end
     if frame.mainPipeline.isLive and frame.mainPipeline.pipelineHandle > 0
-      let _ = spur_gpu_release_render_pipeline(surface.deviceHandle, frame.mainPipeline.pipelineHandle)
+      let _ = unsafe do
+        spur_gpu_release_render_pipeline(surface.deviceHandle, frame.mainPipeline.pipelineHandle)
+      end
     end
   end
 
