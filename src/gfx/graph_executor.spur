@@ -1,6 +1,4 @@
 namespace spur::gfx::graph_executor
-  use stdlib::fs
-
   use spur::gfx::render_graph
 
   use spur::gfx::shader_reflection
@@ -226,12 +224,12 @@ namespace spur::gfx::graph_executor
     return Some(parsedValue)
   end
 
-  function checkShaderReloadEpoch(epochPath: String, lastEpoch: Int) returns ShaderReloadStatus effects [alloc, fs]
+  function evaluateShaderReloadEpoch(epochText: Option<String>, lastEpoch: Int) returns ShaderReloadStatus
   do
-    return match readText(epochPath)
-      case Err(_)
+    return match epochText
+      case None
         ShaderReloadStatus(changed: false, currentEpoch: lastEpoch, epochAvailable: false)
-      case Ok(rawText)
+      case Some(rawText)
         match parseEpochText(rawText)
           case None
             ShaderReloadStatus(changed: false, currentEpoch: lastEpoch, epochAvailable: false)

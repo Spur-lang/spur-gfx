@@ -1,6 +1,4 @@
 namespace spur::gfx::typed_dispatch_tests
-  use stdlib::fs
-
   use spur::gfx::render_graph
 
   use spur::gfx::shader_reflection
@@ -15,10 +13,10 @@ namespace spur::gfx::typed_dispatch_tests
 
   use spur::platform::vulkan_constants
 
-  -- End-to-end tests for Batch F E7: spur-gpu-reflect/1 parsing, typed compute dispatch validation,
-  -- automatic RenderGraph hazard synthesis, Metal/Vulkan dispatch planning, and hot-reload epoch.
+  -- End-to-end pure-SPUR tests for Batch F E7: spur-gpu-reflect/1 parsing, typed compute dispatch
+  -- validation, automatic RenderGraph hazard synthesis, and shader hot-reload epochs.
 
-  private function twoPassReflectionJson() returns String effects [alloc]
+  function twoPassReflectionJson() returns String effects [alloc]
   do
     let passOne = "{\"name\":\"simulate_particles\",\"stage\":\"compute\",\"workgroup\":[64,1,1],\"usesBarriers\":false,\"usesWorkgroupMemory\":false,\"occupancy\":{\"sharedMemoryBytes\":0,\"estimatedVgprs\":24,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[{\"name\":\"position\",\"std140Offset\":0,\"std430Offset\":0,\"metalOffset\":0,\"size\":16,\"alignment\":16,\"paddingBefore\":0},{\"name\":\"velocity\",\"std140Offset\":16,\"std430Offset\":16,\"metalOffset\":16,\"size\":16,\"alignment\":16,\"paddingBefore\":0}]},{\"index\":1,\"name\":\"simParams\",\"kind\":\"uniform\",\"accessMode\":\"read\",\"elementType\":\"SimParams\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
     let passTwo = "{\"name\":\"bucket_particles\",\"stage\":\"compute\",\"workgroup\":[128,1,1],\"usesBarriers\":true,\"usesWorkgroupMemory\":true,\"occupancy\":{\"sharedMemoryBytes\":2048,\"estimatedVgprs\":36,\"warpAlignment\":32,\"warnings\":[]},\"bindings\":[{\"index\":0,\"name\":\"particles\",\"kind\":\"storage_read\",\"accessMode\":\"read\",\"elementType\":\"Particle\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":32,\"std430Align\":16,\"metalSize\":32,\"fields\":[]},{\"index\":1,\"name\":\"buckets\",\"kind\":\"storage_edit\",\"accessMode\":\"edit\",\"elementType\":\"BucketCell\",\"std140Size\":16,\"std140Align\":16,\"std430Size\":16,\"std430Align\":16,\"metalSize\":16,\"fields\":[]}]}"
@@ -26,7 +24,7 @@ namespace spur::gfx::typed_dispatch_tests
     return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + passOne + "," + passTwo + "," + vertexShader + "]}"
   end
 
-  private function realEmitterReflectionJson() returns String effects [alloc]
+  function realEmitterReflectionJson() returns String effects [alloc]
   do
     let vector3Layout = "\"elementType\":\"Vec3f\",\"std140Size\":12,\"std140Align\":16,\"std430Size\":12,\"std430Align\":16,\"metalSize\":16,\"fields\":[]"
     let matrix2Layout = "\"elementType\":\"Mat2f\",\"std140Size\":32,\"std140Align\":16,\"std430Size\":16,\"std430Align\":8,\"metalSize\":16,\"fields\":[]"
@@ -40,7 +38,7 @@ namespace spur::gfx::typed_dispatch_tests
     return "{\"schema\":\"spur-gpu-reflect/1\",\"shaders\":[" + stageWrite + "," + stageSample + "," + stageFollowup + "]}"
   end
 
-  private function mustParseModule(jsonText: String) returns ReflectedModule effects [alloc]
+  function mustParseModule(jsonText: String) returns ReflectedModule effects [alloc]
   do
     return match parseShaderReflectionJson(jsonText)
       case Ok(parsed)
@@ -51,7 +49,7 @@ namespace spur::gfx::typed_dispatch_tests
     end
   end
 
-  private function mustFindShader(module: ReflectedModule, shaderName: String) returns ReflectedShader effects [alloc]
+  function mustFindShader(module: ReflectedModule, shaderName: String) returns ReflectedShader effects [alloc]
   do
     return match findReflectedShader(module, shaderName)
       case Some(found)
@@ -62,7 +60,7 @@ namespace spur::gfx::typed_dispatch_tests
     end
   end
 
-  private function mustAddResource(edit builder: RenderGraphBuilder, descriptor: GraphResourceDescriptor) returns Int
+  function mustAddResource(edit builder: RenderGraphBuilder, descriptor: GraphResourceDescriptor) returns Int
     effects [alloc]
   do
     return match graphAddResource(edit builder, descriptor)
@@ -74,7 +72,7 @@ namespace spur::gfx::typed_dispatch_tests
     end
   end
 
-  private function mustDispatch(
+  function mustDispatch(
     shader: ReflectedShader,
     bindings: List<BoundResource>,
     workgroups: WorkgroupExtent
@@ -90,45 +88,57 @@ namespace spur::gfx::typed_dispatch_tests
     end
   end
 
-  private function graphHandle(resourceId: Int, gpuHandle: UInt64, byteLength: UInt64) returns GpuResourceBinding
+  function mustCompileGraph(builder: RenderGraphBuilder) returns CompiledRenderGraph effects [alloc]
+  do
+    return match graphCompile(builder)
+      case Ok(graph)
+        graph
+      case Err(_)
+        assert(false)
+        CompiledRenderGraph(listNew(), listNew(), listNew(), listNew(), listNew(), GraphAliasPlan(listNew(), 0, 0, 0, 0.0))
+    end
+  end
+
+  function mustPlanMetal(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns MetalDispatchCommandList
+    effects [alloc]
+  do
+    return match metalPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        MetalDispatchCommandList(listNew(), 0, 0)
+    end
+  end
+
+  function mustPlanVulkan(
+    compiled: CompiledRenderGraph,
+    registered: List<RegisteredTypedPass>,
+    gpuHandles: List<GpuResourceBinding>
+  ) returns VkDispatchCommandList
+    effects [alloc]
+  do
+    return match vulkanPlanTypedDispatch(compiled, registered, gpuHandles)
+      case Ok(commandList)
+        commandList
+      case Err(_)
+        assert(false)
+        VkDispatchCommandList(listNew(), 0, 0)
+    end
+  end
+
+  function graphHandle(resourceId: Int, gpuHandle: UInt64, byteLength: UInt64) returns GpuResourceBinding
   do
     return GpuResourceBinding(resourceId, GpuGraphResource, gpuHandle, 0 as UInt64, byteLength)
   end
 
-  private function findVkBarrier(barriers: List<VkPipelineBarrier2Command>, resourceId: Int) returns VkPipelineBarrier2Command
-  do
-    for entryIndex in 0..listLength(barriers)
-      if listGet(barriers, entryIndex).resourceId == resourceId
-        return listGet(barriers, entryIndex)
-      end
-    end
-    assert(false)
-    return listGet(barriers, 0)
-  end
-
-  private function findMetalBarrier(barriers: List<MetalMemoryBarrierCommand>, resourceId: Int) returns MetalMemoryBarrierCommand
-  do
-    for entryIndex in 0..listLength(barriers)
-      if listGet(barriers, entryIndex).resourceId == resourceId
-        return listGet(barriers, entryIndex)
-      end
-    end
-    assert(false)
-    return listGet(barriers, 0)
-  end
-
-  private function assertPassAdded(outcome: Result<Int, GraphError>)
+  function assertPassAdded(outcome: Result<Int, GraphError>)
   do
     match outcome
-      case Ok(_)
-      case Err(_)
-        assert(false)
-    end
-  end
-
-  private function mustWriteEpoch(path: String, text: String) effects [alloc, fs]
-  do
-    match writeTextAtomic(path, text)
       case Ok(_)
       case Err(_)
         assert(false)
@@ -325,148 +335,33 @@ namespace spur::gfx::typed_dispatch_tests
     var registered: List<RegisteredTypedPass> = listNew()
     assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, bucketDispatch))
     assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, simulateDispatch))
-    let compiled = match graphCompile(builder)
-      case Ok(graph)
-        graph
-      case Err(_)
-        assert(false)
-        return
-    end
+    let compiled = mustCompileGraph(builder)
     assert(listLength(compiled.orderedPassNames) == 2 and listGet(compiled.orderedPassNames, 0) == "simulate_particles")
     assert(listLength(compiled.barriers) == 1 and graphBarrierKindEquals(listGet(compiled.barriers, 0).kind, BarrierReadAfterWrite))
 
     let gpuHandles: List<GpuResourceBinding> = [graphHandle(settingsId, 4096 as UInt64, 16 as UInt64), graphHandle(particlesId, 8192 as UInt64, 32768 as UInt64), graphHandle(bucketsId, 12288 as UInt64, 4096 as UInt64)]
-    let metalPlan = match metalPlanTypedDispatch(compiled, registered, gpuHandles)
-      case Ok(commandList)
-        commandList
-      case Err(_)
-        assert(false)
-        return
-    end
+    let metalPlan = mustPlanMetal(compiled, registered, gpuHandles)
     assert(metalPlan.totalDispatches == 2 and metalPlan.totalBarriers == 1 and listGet(listGet(metalPlan.passes, 1).barriers, 0).scopeBits == 1 as UInt64)
-    let vulkanPlan = match vulkanPlanTypedDispatch(compiled, registered, gpuHandles)
-      case Ok(commandList)
-        commandList
-      case Err(_)
-        assert(false)
-        return
-    end
+    let vulkanPlan = mustPlanVulkan(compiled, registered, gpuHandles)
     let vkBarrier = listGet(listGet(vulkanPlan.passes, 1).barriers, 0)
     assert(vkBarrier.srcAccessMask == 64 as UInt64 and vkBarrier.dstAccessMask == vkAccess2ShaderReadBit() and not vkBarrier.isImageBarrier)
   end
 
-  test "Metal per-kind slots, threadgroup memory, texture scopes, Vulkan image/RMW/uniform masks, and fail-closed handles" effects [alloc]
-  do
-    let emitterModule = mustParseModule(realEmitterReflectionJson())
-    let writeShader = mustFindShader(emitterModule, "stage_write_image")
-    let sampleShader = mustFindShader(emitterModule, "stage_sample_and_rmw")
-    let followupShader = mustFindShader(emitterModule, "stage_rmw_followup")
-    var builder = graphBuilderNew()
-    let imageId = mustAddResource(edit builder, graphTransientTexture("surfaceImage", 65536, 256))
-    let positionsId = mustAddResource(edit builder, graphTransientBuffer("positions", 4096, 256))
-    let matrixId = mustAddResource(edit builder, graphTransientBuffer("matrixFeed", 64, 256))
-    let accumId = mustAddResource(edit builder, graphExternalBuffer("accumBuffer", 4096))
-
-    let writeDispatch = mustDispatch(writeShader, [BoundResource(0, imageId, "texture_2d", "edit", 0), BoundResource(1, positionsId, "storage_edit", "edit", 16), BoundResource(2, matrixId, "storage_edit", "edit", 16)], WorkgroupExtent(4, 4, 1))
-    let sampleDispatch = mustDispatch(sampleShader, [BoundResource(0, imageId, "texture_2d", "read", 0), BoundResource(1, 0, "sampler", "read", 0), BoundResource(2, matrixId, "uniform", "read", 32), BoundResource(3, positionsId, "storage_read", "read", 16), BoundResource(4, accumId, "storage_edit", "edit", 16)], WorkgroupExtent(4, 1, 1))
-    let followupDispatch = mustDispatch(followupShader, [BoundResource(0, accumId, "storage_edit", "edit", 16), BoundResource(1, matrixId, "uniform", "read", 32)], WorkgroupExtent(4, 1, 1))
-
-    var registered: List<RegisteredTypedPass> = listNew()
-    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, writeDispatch))
-    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, sampleDispatch))
-    assertPassAdded(addRegisteredTypedPass(edit builder, edit registered, followupDispatch))
-    let compiled = match graphCompile(builder)
-      case Ok(graph)
-        graph
-      case Err(_)
-        assert(false)
-        return
-    end
-    let missingSamplerHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), graphHandle(positionsId, 20002 as UInt64, 4096 as UInt64), graphHandle(matrixId, 30003 as UInt64, 64 as UInt64), graphHandle(accumId, 40004 as UInt64, 4096 as UInt64)]
-    assert(match metalPlanTypedDispatch(compiled, registered, missingSamplerHandles)
-      case Err(MissingGpuSamplerHandle(handle))
-        handle == 0
-      else
-        false
-    end)
-    assert(match vulkanPlanTypedDispatch(compiled, registered, missingSamplerHandles)
-      case Err(MissingGpuSamplerHandle(handle))
-        handle == 0
-      else
-        false
-    end)
-    let missingBufferHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), gpuSamplerBinding(0, 90001 as UInt64)]
-    assert(match metalPlanTypedDispatch(compiled, registered, missingBufferHandles)
-      case Err(MissingGpuResourceHandle(_))
-        true
-      else
-        false
-    end)
-    assert(match vulkanPlanTypedDispatch(compiled, registered, missingBufferHandles)
-      case Err(MissingGpuResourceHandle(_))
-        true
-      else
-        false
-    end)
-    let completeHandles: List<GpuResourceBinding> = [graphHandle(imageId, 10001 as UInt64, 65536 as UInt64), graphHandle(positionsId, 20002 as UInt64, 4096 as UInt64), graphHandle(matrixId, 30003 as UInt64, 64 as UInt64), graphHandle(accumId, 40004 as UInt64, 4096 as UInt64), gpuSamplerBinding(0, 90001 as UInt64)]
-    let metalPlan = match metalPlanTypedDispatch(compiled, registered, completeHandles)
-      case Ok(commandList)
-        commandList
-      case Err(_)
-        assert(false)
-        return
-    end
-    let metalWrite = listGet(metalPlan.passes, 0)
-    let metalSample = listGet(metalPlan.passes, 1)
-    assert(listGet(metalWrite.bufferBindings, 0).bindingIndex == 0 and listGet(metalWrite.bufferBindings, 0).selector == "setTexture:atIndex:")
-    assert(listGet(metalWrite.bufferBindings, 1).bindingIndex == 0 and listGet(metalWrite.bufferBindings, 2).bindingIndex == 1)
-    assert(listLength(metalWrite.threadgroupMemoryBindings) == 2 and listGet(metalWrite.threadgroupMemoryBindings, 0).selector == "setThreadgroupMemoryLength:atIndex:")
-    assert(listGet(metalWrite.threadgroupMemoryBindings, 0).bindingIndex == 0 and listGet(metalWrite.threadgroupMemoryBindings, 0).lengthBytes == 256)
-    assert(listGet(metalWrite.threadgroupMemoryBindings, 1).bindingIndex == 1 and listGet(metalWrite.threadgroupMemoryBindings, 1).lengthBytes == 1024)
-    assert(listGet(metalSample.bufferBindings, 0).bindingIndex == 0 and listGet(metalSample.bufferBindings, 0).gpuBufferHandle == 10001 as UInt64)
-    assert(listGet(metalSample.bufferBindings, 1).bindingIndex == 0 and listGet(metalSample.bufferBindings, 1).selector == "setSamplerState:atIndex:" and listGet(metalSample.bufferBindings, 1).gpuBufferHandle == 90001 as UInt64)
-    assert(listGet(metalSample.bufferBindings, 2).bindingIndex == 0 and listGet(metalSample.bufferBindings, 3).bindingIndex == 1 and listGet(metalSample.bufferBindings, 4).bindingIndex == 2)
-    assert(findMetalBarrier(metalSample.barriers, imageId).scopeBits == 2 as UInt64 and findMetalBarrier(metalSample.barriers, positionsId).scopeBits == 1 as UInt64)
-    assert(metalSample.combinedBarrierScopeBits == 3 as UInt64 and listLength(metalSample.threadgroupMemoryBindings) == 1)
-
-    let vulkanPlan = match vulkanPlanTypedDispatch(compiled, registered, completeHandles)
-      case Ok(commandList)
-        commandList
-      case Err(_)
-        assert(false)
-        return
-    end
-    let vkWrite = listGet(vulkanPlan.passes, 0)
-    let vkSample = listGet(vulkanPlan.passes, 1)
-    let vkFollowup = listGet(vulkanPlan.passes, 2)
-    assert(listGet(vkWrite.descriptorBindings, 0).descriptorType == 3 as UInt32)
-    assert(listGet(vkSample.descriptorBindings, 0).descriptorType == 2 as UInt32 and listGet(vkSample.descriptorBindings, 1).descriptorType == 0 as UInt32 and listGet(vkSample.descriptorBindings, 1).gpuBufferHandle == 90001 as UInt64)
-    let imageBarrier = findVkBarrier(vkSample.barriers, imageId)
-    assert(imageBarrier.isImageBarrier and imageBarrier.oldLayout == 1 as UInt32 and imageBarrier.newLayout == 5 as UInt32 and imageBarrier.dstAccessMask == 32 as UInt64)
-    let uniformBarrier = findVkBarrier(vkSample.barriers, matrixId)
-    assert(not uniformBarrier.isImageBarrier and uniformBarrier.srcAccessMask == 64 as UInt64 and uniformBarrier.dstAccessMask == 8 as UInt64)
-    let rmwBarrier = findVkBarrier(vkFollowup.barriers, accumId)
-    assert(rmwBarrier.srcAccessMask == 64 as UInt64 and rmwBarrier.dstAccessMask == 96 as UInt64)
-  end
-
-  test "checkShaderReloadEpoch handles file transitions and overflow-safe parseEpochText" effects [alloc, fs]
+  test "evaluateShaderReloadEpoch handles missing, transition, steady, and overflow-safe parseEpochText" effects [alloc]
   do
     assert(parseEpochText("9223372036854775807") == Some(9223372036854775807))
     assert(parseEpochText("9223372036854775808") == None)
     assert(parseEpochText("99999999999999999999") == None)
-    let epochPath = unwrapOr(tempDir(), "/tmp") + "/spur_gfx_typed_dispatch_epoch_test.txt"
-    ignoreResult(removeFile(epochPath))
-    let missingStatus = checkShaderReloadEpoch(epochPath, 0)
+    let missingStatus = evaluateShaderReloadEpoch(None, 0)
     assert(not missingStatus.changed and not missingStatus.epochAvailable and missingStatus.currentEpoch == 0)
-    mustWriteEpoch(epochPath, "1\n")
-    let firstRebuild = checkShaderReloadEpoch(epochPath, 0)
+    let firstRebuild = evaluateShaderReloadEpoch(Some("1\n"), 0)
     assert(firstRebuild.changed and firstRebuild.epochAvailable and firstRebuild.currentEpoch == 1)
-    let steadyState = checkShaderReloadEpoch(epochPath, 1)
+    let steadyState = evaluateShaderReloadEpoch(Some("1\n"), 1)
     assert(not steadyState.changed and steadyState.epochAvailable and steadyState.currentEpoch == 1)
-    mustWriteEpoch(epochPath, "2\n")
-    let secondRebuild = checkShaderReloadEpoch(epochPath, 1)
-    assert(secondRebuild.changed and secondRebuild.currentEpoch == 2)
+    let secondRebuild = evaluateShaderReloadEpoch(Some(" 2\r\n"), 1)
+    assert(secondRebuild.changed and secondRebuild.epochAvailable and secondRebuild.currentEpoch == 2)
+    let malformedStatus = evaluateShaderReloadEpoch(Some("not-an-epoch"), 2)
+    assert(not malformedStatus.changed and not malformedStatus.epochAvailable and malformedStatus.currentEpoch == 2)
     assertEq(defaultShaderEpochPath("/demo"), "/demo/.spur-dev/shaders/epoch.txt")
-    ignoreResult(removeFile(epochPath))
   end
 end

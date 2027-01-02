@@ -32,6 +32,8 @@ jobs:
     env:
       SPUR3_SEED_URL: https://github.com/Spur-lang/spur/releases/download/seed-v3/spur3-linux-x86_64
       SPUR3_SEED_SHA256: 7b926ad28df8283688951e103a2dc93c66dc2a5a79eddc5b99c761da5683ee24
+      SPUR_STDLIB_REF: seed-v3
+      SPUR_STDLIB_SHA: 43006de4c61ac6601bf67e6f483d764b7e529bfe
     steps:
       - uses: actions/checkout@v5
       - name: Install clang and lld
@@ -51,11 +53,12 @@ jobs:
           fi
           chmod +x "$SPUR3_SEED"
           "$SPUR3_SEED" --version
-      - name: Shallow-clone Spur stdlib/runtime and spur-packages (spur-compress)
+      - name: Shallow-clone Spur stdlib/runtime (seed-v3) and spur-packages (spur-compress)
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/spur" "$RUNNER_TEMP/spur-packages"
-          git clone --depth 1 https://github.com/Spur-lang/spur.git "$RUNNER_TEMP/spur"
+          git clone --depth 1 --branch "$SPUR_STDLIB_REF" https://github.com/Spur-lang/spur.git "$RUNNER_TEMP/spur"
+          test "$(git -C "$RUNNER_TEMP/spur" rev-parse HEAD)" = "$SPUR_STDLIB_SHA"
           git clone --depth 1 https://github.com/Spur-lang/spur-packages.git "$RUNNER_TEMP/spur-packages"
       - name: Format, check, and run pure-Spur native tests
         run: |
@@ -141,6 +144,7 @@ jobs:
             "$GFX_DIR/src/gfx/sw_3d_tests.spur"
             "$GFX_DIR/src/gfx/timestep_tests.spur"
             "$GFX_DIR/src/gfx/typed_dispatch_tests.spur"
+            "$GFX_DIR/src/gfx/typed_dispatch_backend_tests.spur"
           )
 
           "$SPUR3_SEED" fmt --check \
